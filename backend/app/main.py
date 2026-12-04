@@ -1,21 +1,24 @@
+
 from app.database.mongodb import db, test_connection
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi import HTTPException
 from app.services.gemini import generate_ai_response
 from pydantic import BaseModel
+
 app = FastAPI(
     title="Hackathon Integration API",
     description="Backend for Expo, AI and MongoDB integration",
     version="1.0.0"
 )
 
-# Allow local Expo web frontend to communicate
+# Allow local Expo frontend and deployed Firebase frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:8081",
         "http://127.0.0.1:8081",
+        "https://combits-hacksphere-2026.web.app",
+        "https://combits-hacksphere-2026.firebaseapp.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -45,6 +48,8 @@ async def test_api():
         "message": "Frontend and backend integration is ready",
         "status": "success"
     }
+
+
 @app.get("/api/v1/db-test")
 def database_test():
     try:
@@ -63,10 +68,11 @@ def database_test():
         }
 
     except Exception as e:
-        return {
-            "status": "error",
-            "message": str(e)
-        }
+        raise HTTPException(
+            status_code=500,
+            detail=f"Database connection failed: {str(e)}"
+        )
+
 
 class MessageRequest(BaseModel):
     message: str
