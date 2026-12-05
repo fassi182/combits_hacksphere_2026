@@ -185,6 +185,18 @@ export type DashboardSummary = {
   total_outstanding_credit: number;
 };
 
+export type TraceSummary = {
+  store_id?: string | null;
+  total_runs: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  avg_processing_ms: number;
+  by_input_type: Record<string, number>;
+  by_status: Record<string, number>;
+  risk_flag_counts: Record<string, number>;
+};
+
 export function validatePhoneInput(raw: string): { valid: boolean; error?: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { valid: false, error: "Mobile number is required" };

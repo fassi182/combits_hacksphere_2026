@@ -14,6 +14,7 @@ import {
   NotificationReceipt,
   Order,
   OwnerApproval,
+  ProcessingLog,
   Product,
   StoreInfo,
   UserAccount,
@@ -23,6 +24,7 @@ import {
   validatePhoneInput,
 } from "../theme";
 import { PrimaryButton, SegmentedTabs, TypingDots } from "./CommonUI";
+import { TraceDetailPanel } from "./TraceInspectorView";
 
 type ChatTurn = {
   id: string;
@@ -39,6 +41,7 @@ type ChatTurn = {
   ownerApproval?: OwnerApproval | null;
   tokenUsage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
   processingMs?: number;
+  traceLog?: ProcessingLog | null;
   isError?: boolean;
 };
 
@@ -98,6 +101,7 @@ export function CustomerChatView({
   const mediaRecorderRef = useRef<any>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [expandedTraceTurnId, setExpandedTraceTurnId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [focused, setFocused] = useState(false);
 
@@ -319,6 +323,7 @@ export function CustomerChatView({
           ownerApproval: res.owner_approval || null,
           tokenUsage: res.token_usage,
           processingMs: res.processing_time_ms,
+          traceLog: res.trace_log || null,
         },
       ]);
     } catch (err) {
@@ -654,6 +659,28 @@ export function CustomerChatView({
                           <Text style={styles.warnBadgeText}>FLAG: {flag}</Text>
                         </View>
                       ))}
+                    </View>
+                  )}
+
+                  {turn.traceLog && (
+                    <View style={{ marginTop: 8 }}>
+                      <Pressable
+                        onPress={() =>
+                          setExpandedTraceTurnId(
+                            expandedTraceTurnId === turn.id ? null : turn.id
+                          )
+                        }
+                        style={styles.smallGhostBtn}
+                      >
+                        <Text style={styles.smallGhostText}>
+                          {expandedTraceTurnId === turn.id
+                            ? "▲ Hide AI Trace & Tokens"
+                            : `▼ Inspect AI Trace (${turn.tokenUsage?.total_tokens ?? 0} tok · ${turn.traceLog.extracted_data?.pipeline_steps?.length ?? 0} steps)`}
+                        </Text>
+                      </Pressable>
+                      {expandedTraceTurnId === turn.id && (
+                        <TraceDetailPanel log={turn.traceLog} />
+                      )}
                     </View>
                   )}
 

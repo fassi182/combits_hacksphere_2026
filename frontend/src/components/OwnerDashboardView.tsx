@@ -19,6 +19,7 @@ import {
   ProcessingLog,
   Product,
   StoreInfo,
+  TraceSummary,
   WhatsAppInboxMessage,
   apiFetchJson,
   cardShadow,
@@ -26,8 +27,9 @@ import {
   validatePhoneInput,
 } from "../theme";
 import { SegmentedTabs } from "./CommonUI";
+import { TraceInspectorView } from "./TraceInspectorView";
 
-type OwnerTab = "orders" | "wa_inbox" | "decisions" | "stock" | "trace";
+type OwnerTab = "orders" | "wa_inbox" | "decisions" | "stock" | "ai_trace" | "trace";
 
 const ORDER_FILTERS = [
   "all",
@@ -69,9 +71,9 @@ export function OwnerDashboardView({
   const [inventory, setInventory] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [logs, setLogs] = useState<ProcessingLog[]>([]);
+  const [traceSummary, setTraceSummary] = useState<TraceSummary | null>(null);
   const [notifications, setNotifications] = useState<NotificationReceipt[]>([]);
   const [waInbox, setWaInbox] = useState<WhatsAppInboxMessage[]>([]);
-  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
   // Incoming Official WhatsApp Simulator state
   const [waFromPhone, setWaFromPhone] = useState("+92-300-5550192");
@@ -103,7 +105,7 @@ export function OwnerDashboardView({
     const qs = storeQuery ? `?${storeQuery}` : "";
     const qsAnd = storeQuery ? `&${storeQuery}` : "";
     try {
-      const [storesRes, sumRes, ordRes, aprRes, invRes, custRes, logRes, notifRes, inboxRes] =
+      const [storesRes, sumRes, ordRes, aprRes, invRes, custRes, logRes, traceSumRes, notifRes, inboxRes] =
         await Promise.all([
           apiFetchJson<{ stores: StoreInfo[] }>(`${apiUrl}/api/v1/stores`),
           apiFetchJson<{ summary: DashboardSummary }>(`${apiUrl}/api/v1/dashboard/summary${qs}`),
@@ -114,6 +116,7 @@ export function OwnerDashboardView({
           apiFetchJson<{ inventory: Product[] }>(`${apiUrl}/api/v1/inventory${qs}`),
           apiFetchJson<{ customers: Customer[] }>(`${apiUrl}/api/v1/customers?limit=100`),
           apiFetchJson<{ logs: ProcessingLog[] }>(`${apiUrl}/api/v1/logs?limit=50${qsAnd}`),
+          apiFetchJson<{ trace_summary: TraceSummary }>(`${apiUrl}/api/v1/logs/summary${qs}`),
           apiFetchJson<{ notifications: NotificationReceipt[] }>(
             `${apiUrl}/api/v1/notifications?limit=40${qsAnd}`
           ),
@@ -128,6 +131,7 @@ export function OwnerDashboardView({
       setInventory(invRes.inventory || []);
       setCustomers(custRes.customers || []);
       setLogs(logRes.logs || []);
+      setTraceSummary(traceSumRes.trace_summary || null);
       setNotifications(notifRes.notifications || []);
       setWaInbox(inboxRes.messages || []);
       onStatusChange("online");
@@ -442,6 +446,7 @@ export function OwnerDashboardView({
               { key: "wa_inbox", label: "WA Inbox", badge: waInbox.length },
               { key: "decisions", label: "Decisions", badge: pendingCount },
               { key: "stock", label: "Stock & Add" },
+              { key: "ai_trace", label: "AI Trace", badge: logs.length },
               { key: "trace", label: "Ledger & Outbox" },
             ]}
           />
@@ -950,7 +955,20 @@ export function OwnerDashboardView({
         </View>
       )}
 
-      {/* TAB 4: EXPORTS, CREDIT LEDGER, WHATSAPP OUTBOX & AI TRACE */}
+      {/* TAB 4: AI TRACEABILITY & TOKEN INSPECTOR */}
+      {tab === "ai_trace" && (
+        <TraceInspectorView
+          logs={logs}
+          traceSummary={traceSummary}
+          onExportJson={() =>
+            openUrl(
+              `${apiUrl}/api/v1/exports/traces.json${storeQuery ? `?${storeQuery}` : ""}`
+            )
+          }
+        />
+      )}
+
+      {/* TAB 5: EXPORTS, CREDIT LEDGER & WHATSAPP OUTBOX */}
       {tab === "trace" && (
         <View>
           <View style={styles.card}>
@@ -1019,52 +1037,6 @@ export function OwnerDashboardView({
                 <Text style={styles.itemSub}>{c.phone}</Text>
               </View>
             ))}
-          </View>
-
-          <View style={styles.card}>
-            <Text style={[styles.label, { marginBottom: 10 }]}>
-              AI Pipeline Trace & Token Logs ({logs.length})
-            </Text>
-            {logs.map((lg) => {
-              const expanded = expandedLogId === lg.log_id;
-              return (
-                <Pressable
-                  key={lg.log_id}
-                  onPress={() => setExpandedLogId(expanded ? null : lg.log_id)}
-                  style={styles.itemCard}
-                >
-                  <View style={styles.cardHeader}>
-                    <Text style={styles.itemTitle}>
-                      {lg.input_type.toUpperCase()} · {lg.processing_stage}
-                    </Text>
-                    <Text style={styles.itemSub}>
-                      {lg.token_usage?.total_tokens ?? 0} tok · {Math.round(lg.processing_time)} ms
-                    </Text>
-                  </View>
-                  <Text style={styles.itemSub}>
-                    Confidence: {Math.round((lg.confidence || 0) * 100)}% · Status: {lg.status}
-                    {lg.risk_flags?.length ? ` · Flags: ${lg.risk_flags.join(", ")}` : ""}
-                  </Text>
-                  {expanded && (
-                    <View style={styles.traceJsonBox}>
-                      <Text style={styles.traceJsonText} selectable>
-                        {JSON.stringify(
-                          {
-                            log_id: lg.log_id,
-                            store_id: lg.store_id,
-                            order_id: lg.order_id,
-                            token_usage: lg.token_usage,
-                            extracted_data: lg.extracted_data,
-                          },
-                          null,
-                          2
-                        )}
-                      </Text>
-                    </View>
-                  )}
-                </Pressable>
-              );
-            })}
           </View>
         </View>
       )}
