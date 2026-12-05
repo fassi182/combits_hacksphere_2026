@@ -437,7 +437,7 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
 
             mock_extract = (
                 {
-                    "transcript_or_ocr_text": "2 bag atta",
+                    "transcript_or_ocr_text": "3 bag atta",
                     "detected_language": "roman_urdu",
                     "intent": "new_order",
                     "is_order_related": True,
@@ -445,10 +445,10 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
                     "payment_preference": "cash",
                     "items": [
                         {
-                            "raw_text": "2 bag atta",
+                            "raw_text": "3 bag atta",
                             "item": "atta",
-                            "quantity": 2,
-                            "quantity_text": "2",
+                            "quantity": 3,
+                            "quantity_text": "3",
                             "unit": "bag",
                             "brand": None,
                             "is_usual_reference": False,
@@ -465,20 +465,21 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
                 "instanceData": {"idInstance": 710722824093, "wid": "923155237318@c.us"},
                 "idMessage": "GREEN_MSG_001",
                 "senderData": {
-                    "chatId": "923005550192@c.us",
-                    "sender": "923005550192@c.us",
-                    "senderName": "Tariq Mahmood",
+                    "chatId": "923339998877@c.us",
+                    "sender": "923339998877@c.us",
+                    "senderName": "Bilal Ahmed",
                 },
                 "messageData": {
                     "typeMessage": "textMessage",
-                    "textMessageData": {"textMessage": "2 bag atta"},
+                    "textMessageData": {"textMessage": "3 bag atta"},
                 },
             }
             with patch("app.services.agent_service.extract_order_input", return_value=mock_extract):
                 hook = self.client_api.post("/api/v1/whatsapp/webhook", json=green_payload)
             self.assertEqual(hook.status_code, 200)
             hook_data = hook.json()
-            self.assertEqual(hook_data["store_id"], wa_store_id)
+            self.assertIsNotNone(hook_data.get("order"), f"Unexpected webhook response: {hook_data}")
+            self.assertEqual(hook_data["order"]["store_id"], wa_store_id)
             self.assertEqual(hook_data["order"]["order_status"], "awaiting_confirmation")
             self.assertEqual(hook_data["order"]["order_channel"], "whatsapp")
             self.assertEqual(hook_data["notification_receipt"]["provider"], "green_api_dummy")
@@ -486,7 +487,7 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
             # Duplicate Green-API webhook delivery with same idMessage must be deduplicated
             dup = self.client_api.post("/api/v1/whatsapp/webhook", json=green_payload)
             self.assertEqual(dup.status_code, 200)
-            self.assertTrue(dup.json().get("duplicate"))
+            self.assertTrue(dup.json().get("duplicate_ignored"))
 
         # Test live Green-API checkWhatsapp & sendMessage behavior when real token is set
         live_env = {**dummy_env, "GREEN_API_TOKEN_INSTANCE": "real_live_token_123"}
@@ -519,7 +520,7 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
                 )
             self.assertEqual(receipt["provider"], "green_api")
             self.assertEqual(receipt["status"], "sent")
-            self.assertEqual(receipt["external_id"], "LIVE-GREEN-999")
+            self.assertEqual(receipt["provider_response"]["idMessage"], "LIVE-GREEN-999")
             self.assertIn("/waInstance710722824093/sendMessage/real_live_token_123", mock_send.call_args.args[0])
             self.assertEqual(mock_send.call_args.kwargs["json"]["chatId"], "923005550192@c.us")
 
