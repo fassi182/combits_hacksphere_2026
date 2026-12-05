@@ -154,6 +154,10 @@ def _process_incoming_whatsapp_message(
         else ("needs_clarification" if result.get("needs_clarification") else "processed")
     )
     delivery_receipt = notif or {}
+    provider_response = delivery_receipt.get("provider_response") or {}
+    delivery_description = provider_response.get("error") or provider_response.get("body")
+    if isinstance(delivery_description, dict):
+        delivery_description = str(delivery_description)[:300]
     repo.update_whatsapp_message_status(
         inbox_msg["message_id"],
         processing_status=proc_status,
@@ -162,6 +166,9 @@ def _process_incoming_whatsapp_message(
         reply_delivery_status=delivery_receipt.get("status"),
         reply_delivery_provider=delivery_receipt.get("provider"),
         reply_notification_id=delivery_receipt.get("notification_id"),
+        reply_delivery_description=(
+            str(delivery_description)[:300] if delivery_description else None
+        ),
     )
     return {
         "status": "success",
@@ -350,9 +357,41 @@ async def receive_green_api_webhook(
     request: Request,
     repo: StoreRepository = Depends(get_repository),
 ):
-    """Receive incoming WhatsApp messages from Green-API (text, voice notes, handwritten photos)."""
+    """Receive Green-API incoming messages and outgoing delivery status updates."""
     payload = await request.json()
     type_webhook = payload.get("typeWebhook")
+    if type_webhook == "outgoingMessageStatus":
+        instance_data = payload.get("instanceData") or {}
+        configured_instance = os.getenv("GREEN_API_ID_INSTANCE", "").strip()
+        if not configured_instance or str(instance_data.get("idInstance", "")) != configured_instance:
+            return {"status": "ignored", "reason": "instance_mismatch"}
+        if payload.get("sendByApi") is not True:
+            return {"status": "ignored", "reason": "not_sent_by_api"}
+
+        provider_message_id = payload.get("idMessage")
+        delivery_status = payload.get("status")
+        valid_statuses = {
+            "sent",
+            "delivered",
+            "read",
+            "failed",
+            "noAccount",
+            "notInGroup",
+            "suspended",
+        }
+        if not provider_message_id or delivery_status not in valid_statuses:
+            return {"status": "ignored", "reason": "invalid_delivery_status"}
+
+        updated = repo.update_notification_delivery_status(
+            provider_message_id=str(provider_message_id),
+            delivery_status=delivery_status,
+            description=payload.get("description"),
+            provider_timestamp=payload.get("timestamp"),
+        )
+        if not updated:
+            return {"status": "ignored", "reason": "notification_not_found"}
+        return {"status": "success", "delivery_status": delivery_status}
+
     if type_webhook != "incomingMessageReceived":
         return {"status": "ignored", "reason": f"typeWebhook={type_webhook}"}
 
@@ -438,7 +477,7 @@ def whatsapp_provider_status():
 
 @router.post("/whatsapp/green-api/configure-webhook")
 def apply_green_api_webhook(webhook_url: Optional[str] = Query(default=None)):
-    """Push webhookUrl & incomingWebhook=yes to Green-API instance when real token is set."""
+    """Enable incoming messages and outgoing delivery status callbacks in Green-API."""
     try:
         return configure_green_api_webhook(webhook_url=webhook_url)
     except Exception as exc:

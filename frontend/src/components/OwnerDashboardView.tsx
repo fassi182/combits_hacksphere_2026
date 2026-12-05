@@ -709,15 +709,26 @@ export function OwnerDashboardView({
                   <Text style={styles.lineText}>Incoming ({m.input_type}): {m.body}</Text>
                   {m.order_id && <Text style={styles.itemSub}>Order: {m.order_id}</Text>}
                   {m.bot_reply && (
-                    <Text style={[styles.itemSub, { color: colors.accent }]}>
-                      {m.reply_delivery_status === "sent"
-                        ? `Accepted by ${m.reply_delivery_provider || "WhatsApp provider"}`
-                        : m.reply_delivery_status === "simulated_sent"
-                          ? "Simulated only — not sent to WhatsApp"
-                          : m.reply_delivery_status
-                            ? `WhatsApp send failed (${m.reply_delivery_status})`
-                            : "Reply generated — delivery status unknown"}
-                      : {m.bot_reply}
+                    <>
+                      <Text style={[styles.itemSub, { color: colors.accent }]}>
+                        {m.reply_delivery_status === "read"
+                          ? "Read by customer"
+                          : m.reply_delivery_status === "delivered"
+                            ? "Delivered to customer"
+                            : m.reply_delivery_status === "sent"
+                              ? `Sent by ${m.reply_delivery_provider || "WhatsApp provider"} — awaiting delivery receipt`
+                              : m.reply_delivery_status === "simulated_sent"
+                                ? "Simulated only — not sent to WhatsApp"
+                                : m.reply_delivery_status
+                                  ? `WhatsApp send failed (${m.reply_delivery_status})`
+                                  : "Reply generated — delivery status unknown"}
+                      </Text>
+                      <Text style={styles.itemSub}>{m.bot_reply}</Text>
+                    </>
+                  )}
+                  {m.reply_delivery_description && (
+                    <Text style={[styles.itemSub, { color: colors.danger }]}>
+                      Delivery detail: {m.reply_delivery_description}
                     </Text>
                   )}
                 </View>

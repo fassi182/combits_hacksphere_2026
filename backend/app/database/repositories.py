@@ -1164,6 +1164,55 @@ class StoreRepository:
         cursor = self.db.notifications.find(query).sort("created_at", DESCENDING).limit(limit)
         return [serialize_document(doc) for doc in cursor]
 
+    def update_notification_delivery_status(
+        self,
+        provider_message_id: str,
+        delivery_status: str,
+        description: Optional[str] = None,
+        provider_timestamp: Optional[int] = None,
+    ) -> bool:
+        notification = self.db.notifications.find_one(
+            {
+                "provider": "green_api",
+                "provider_response.idMessage": provider_message_id,
+            }
+        )
+        if not notification:
+            return False
+
+        delivery_progress = {"sent": 1, "delivered": 2, "read": 3}
+        current_status = notification.get("provider_delivery_status")
+        if (
+            current_status in delivery_progress
+            and delivery_status in delivery_progress
+            and delivery_progress[delivery_status] < delivery_progress[current_status]
+        ):
+            return True
+
+        update_fields: dict[str, Any] = {
+            "provider_delivery_status": delivery_status,
+            "provider_delivery_updated_at": utc_now(),
+        }
+        if description:
+            update_fields["provider_delivery_description"] = description
+        if provider_timestamp is not None:
+            update_fields["provider_delivery_timestamp"] = provider_timestamp
+
+        self.db.notifications.update_one(
+            {"_id": notification["_id"]}, {"$set": update_fields}
+        )
+        inbox_update: dict[str, Any] = {
+            "reply_delivery_status": delivery_status,
+            "reply_delivery_updated_at": utc_now(),
+        }
+        if description:
+            inbox_update["reply_delivery_description"] = description
+        self.db.whatsapp_messages.update_one(
+            {"reply_notification_id": notification["notification_id"]},
+            {"$set": inbox_update},
+        )
+        return True
+
     def record_whatsapp_message(
         self,
         store_id: str,
@@ -1203,6 +1252,7 @@ class StoreRepository:
         reply_delivery_status: Optional[str] = None,
         reply_delivery_provider: Optional[str] = None,
         reply_notification_id: Optional[str] = None,
+        reply_delivery_description: Optional[str] = None,
     ) -> None:
         update_fields: dict[str, Any] = {
             "processing_status": processing_status,
@@ -1216,6 +1266,8 @@ class StoreRepository:
             update_fields["reply_delivery_provider"] = reply_delivery_provider
         if reply_notification_id is not None:
             update_fields["reply_notification_id"] = reply_notification_id
+        if reply_delivery_description is not None:
+            update_fields["reply_delivery_description"] = reply_delivery_description
 
         self.db.whatsapp_messages.update_one(
             {"message_id": message_id},

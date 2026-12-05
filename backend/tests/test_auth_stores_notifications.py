@@ -539,6 +539,90 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
             self.assertIn("/waInstance710722824093/sendMessage/real_live_token_123", mock_send.call_args.args[0])
             self.assertEqual(mock_send.call_args.kwargs["json"]["chatId"], "923005550192@c.us")
 
+    def test_green_api_delivery_status_updates_inbox_and_settings(self) -> None:
+        notification_id = f"TEST-{uuid.uuid4().hex}"
+        inbox_message = self.repo.record_whatsapp_message(
+            store_id="STORE-001",
+            from_phone="+92-300-5550192",
+            sender_name="Delivery Test",
+            input_type="text",
+            body="Please confirm",
+        )
+        self.repo.update_whatsapp_message_status(
+            inbox_message["message_id"],
+            processing_status="awaiting_confirmation",
+            bot_reply="Reply with YES",
+            reply_delivery_status="sent",
+            reply_delivery_provider="green_api",
+            reply_notification_id=notification_id,
+        )
+        self.test_db.notifications.insert_one(
+            {
+                "notification_id": notification_id,
+                "provider": "green_api",
+                "provider_response": {"idMessage": "GREEN-DELIVERY-001"},
+                "status": "sent",
+            }
+        )
+
+        payload = {
+            "typeWebhook": "outgoingMessageStatus",
+            "instanceData": {"idInstance": "test"},
+            "sendByApi": True,
+            "idMessage": "GREEN-DELIVERY-001",
+            "status": "delivered",
+            "timestamp": 1710000000,
+        }
+        with patch.dict(os.environ, {"GREEN_API_ID_INSTANCE": "test"}):
+            mismatch = {**payload, "instanceData": {"idInstance": "other"}}
+            ignored = self.client_api.post("/api/v1/whatsapp/webhook", json=mismatch)
+            self.assertEqual(ignored.json()["reason"], "instance_mismatch")
+
+            delivered = self.client_api.post("/api/v1/whatsapp/webhook", json=payload)
+            self.assertEqual(delivered.json()["delivery_status"], "delivered")
+
+            read = self.client_api.post(
+                "/api/v1/whatsapp/webhook",
+                json={**payload, "status": "read", "description": "Read"},
+            )
+            self.assertEqual(read.json()["delivery_status"], "read")
+
+            stale = self.client_api.post(
+                "/api/v1/whatsapp/webhook",
+                json={**payload, "status": "sent"},
+            )
+            self.assertEqual(stale.json()["status"], "success")
+
+        updated_notification = self.test_db.notifications.find_one(
+            {"notification_id": notification_id}
+        )
+        updated_inbox = self.test_db.whatsapp_messages.find_one(
+            {"message_id": inbox_message["message_id"]}
+        )
+        self.assertEqual(updated_notification["provider_delivery_status"], "read")
+        self.assertEqual(updated_inbox["reply_delivery_status"], "read")
+        self.assertEqual(updated_inbox["reply_delivery_description"], "Read")
+
+        with patch.dict(
+            os.environ,
+            {
+                "GREEN_API_URL": "https://api.green-api.com",
+                "GREEN_API_ID_INSTANCE": "test-instance",
+                "GREEN_API_TOKEN_INSTANCE": "real-token",
+            },
+        ):
+            from app.services.notification_service import configure_green_api_webhook
+
+            response = MagicMock()
+            response.json.return_value = {"saveSettings": True}
+            with patch(
+                "app.services.notification_service.requests.post",
+                return_value=response,
+            ) as mock_post:
+                configured = configure_green_api_webhook("https://example.test/whatsapp")
+        self.assertEqual(configured["status"], "configured")
+        self.assertEqual(mock_post.call_args.kwargs["json"]["outgoingWebhook"], "yes")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

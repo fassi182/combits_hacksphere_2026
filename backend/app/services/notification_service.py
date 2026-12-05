@@ -272,7 +272,7 @@ def send_notification(
 
 
 def configure_green_api_webhook(webhook_url: Optional[str] = None) -> dict[str, Any]:
-    """Configure incomingWebhook settings on Green-API instance when real token is set."""
+    """Configure incoming messages and outgoing delivery status webhooks."""
     provider = get_notification_provider()
     target_url = (webhook_url or os.getenv("GREEN_API_WEBHOOK_URL") or "").strip()
     if provider == "green_api_dummy":
@@ -296,7 +296,7 @@ def configure_green_api_webhook(webhook_url: Optional[str] = None) -> dict[str, 
         json={
             "webhookUrl": target_url,
             "incomingWebhook": "yes",
-            "outgoingWebhook": "no",
+            "outgoingWebhook": "yes",
             "stateWebhook": "no",
         },
         timeout=10,

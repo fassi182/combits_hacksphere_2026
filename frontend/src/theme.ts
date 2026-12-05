@@ -142,6 +142,7 @@ export type WhatsAppInboxMessage = {
   reply_delivery_status?: string | null;
   reply_delivery_provider?: string | null;
   reply_notification_id?: string | null;
+  reply_delivery_description?: string | null;
   created_at: string;
 };
 
