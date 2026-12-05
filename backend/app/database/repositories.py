@@ -1200,17 +1200,26 @@ class StoreRepository:
         processing_status: str,
         bot_reply: Optional[str] = None,
         order_id: Optional[str] = None,
+        reply_delivery_status: Optional[str] = None,
+        reply_delivery_provider: Optional[str] = None,
+        reply_notification_id: Optional[str] = None,
     ) -> None:
+        update_fields: dict[str, Any] = {
+            "processing_status": processing_status,
+            "bot_reply": bot_reply,
+            "order_id": order_id,
+            "updated_at": utc_now(),
+        }
+        if reply_delivery_status is not None:
+            update_fields["reply_delivery_status"] = reply_delivery_status
+        if reply_delivery_provider is not None:
+            update_fields["reply_delivery_provider"] = reply_delivery_provider
+        if reply_notification_id is not None:
+            update_fields["reply_notification_id"] = reply_notification_id
+
         self.db.whatsapp_messages.update_one(
             {"message_id": message_id},
-            {
-                "$set": {
-                    "processing_status": processing_status,
-                    "bot_reply": bot_reply,
-                    "order_id": order_id,
-                    "updated_at": utc_now(),
-                }
-            },
+            {"$set": update_fields},
         )
 
     def list_whatsapp_messages(

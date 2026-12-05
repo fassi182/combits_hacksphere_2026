@@ -3,10 +3,12 @@ import json
 import logging
 import os
 from pathlib import Path
+from time import sleep
 from typing import Any, Optional
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai.errors import APIError
 from google.genai import types
 
 _BACKEND_ENV = Path(__file__).resolve().parents[2] / ".env"
@@ -22,6 +24,21 @@ if not API_KEY:
 
 client = genai.Client(api_key=API_KEY)
 logger = logging.getLogger(__name__)
+
+
+def _generate_content_with_retry(**kwargs: Any) -> Any:
+    for attempt in range(2):
+        try:
+            return client.models.generate_content(**kwargs)
+        except APIError as exc:
+            if attempt == 1 or exc.code not in (429, 500, 502, 503, 504):
+                raise
+            logger.warning(
+                "Gemini request returned transient status %s; retrying once",
+                exc.code,
+            )
+            sleep(1)
+    raise RuntimeError("Gemini retry loop ended unexpectedly")
 
 
 def extract_usage_metadata(response: Any) -> dict[str, int]:
@@ -43,7 +60,7 @@ def extract_usage_metadata(response: Any) -> dict[str, int]:
 
 def generate_ai_response(message: str) -> str:
     """Simple single-turn text generation (preserved for /api/v1/message compatibility)."""
-    response = client.models.generate_content(
+    response = _generate_content_with_retry(
         model=MODEL,
         contents=message,
     )
@@ -75,7 +92,7 @@ def generate_structured_json(
         response_mime_type="application/json",
     )
 
-    response = client.models.generate_content(
+    response = _generate_content_with_retry(
         model=MODEL,
         contents=parts,
         config=config,

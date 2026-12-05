@@ -15,7 +15,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.database.mongodb import get_database  # noqa: E402
 from app.database.repositories import StoreRepository  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models.schemas import OrderCreate  # noqa: E402
+from app.models.schemas import OrderCreate, ProductCreate  # noqa: E402
 from app.routes.deps import get_repository  # noqa: E402
 from app.services.export_service import (  # noqa: E402
     export_ledger_csv,
@@ -539,6 +539,211 @@ class TestAgentEngineAndExports(unittest.TestCase):
             line_diffs=[],
         )
         self.assertEqual(self.repo.get_available_stock("RICE-01"), start_stock - 5)
+
+    def test_07_new_items_append_to_pending_clarification_and_track_reply_status(self) -> None:
+        self.repo.create_product(
+            ProductCreate(
+                store_id="STORE-001",
+                sku="SALT-TEST",
+                name="Table Salt",
+                aliases=["namak"],
+                unit="kg",
+                price=50,
+                stock_quantity=20,
+            )
+        )
+        phone = "+92-300-1112244"
+        session_id = f"wa-{phone}-STORE-001"
+        self.test_db.conversations.insert_one(
+            {
+                "session_id": session_id,
+                "customer_phone": phone,
+                "store_id": "STORE-001",
+                "order_channel": "whatsapp",
+                "pending_questions": [
+                    {
+                        "type": "ambiguous_item",
+                        "quantity": 3,
+                        "question": (
+                            "For 'chawal', which option would you like: "
+                            "Super Kernel Basmati Rice or Sella Rice?"
+                        ),
+                        "candidates": [
+                            {
+                                "sku": "RICE-01",
+                                "name": "Super Kernel Basmati Rice",
+                                "brand": "Super Kernel",
+                            },
+                            {"sku": "RICE-02", "name": "Sella Rice", "brand": "Generic"},
+                        ],
+                    }
+                ],
+                "draft_items": [
+                    {
+                        "sku": "SUG-01",
+                        "name": "White Refined Sugar",
+                        "quantity": 5,
+                        "unit": "kg",
+                        "unit_price": 155,
+                        "base_subtotal": 775,
+                        "item_discount": 0,
+                        "line_total": 775,
+                    }
+                ],
+                "draft_payment_method": "cash",
+                "draft_source": "text",
+                "draft_risk_flags": [],
+                "active_order_id": None,
+            }
+        )
+        extraction = (
+            {
+                "transcript_or_ocr_text": "namak one kg",
+                "detected_language": "mixed",
+                "intent": "new_order",
+                "is_order_related": True,
+                "is_same_as_last_time": False,
+                "payment_preference": "unspecified",
+                "items": [
+                    {
+                        "raw_text": "namak one kg",
+                        "item": "namak",
+                        "quantity": 1,
+                        "quantity_text": "one",
+                        "unit": "kg",
+                        "brand": None,
+                        "is_usual_reference": False,
+                        "confidence": 0.95,
+                    }
+                ],
+                "edit_actions": [],
+                "confirmation_reply": "none",
+                "clarification_value": None,
+            },
+            {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+        )
+
+        failed_delivery = {
+            "status": "provider_error",
+            "provider": "green_api",
+            "notification_id": "MSG-FAILED-TEST",
+            "provider_response": {"status_code": 503},
+        }
+        with (
+            patch("app.services.agent_service.extract_order_input", return_value=extraction),
+            patch("app.routes.webhooks.send_notification", return_value=failed_delivery),
+        ):
+            response = self.client_api.post(
+                "/api/v1/webhooks/whatsapp/simulate",
+                data={
+                    "from_phone": phone,
+                    "sender_name": "Test Customer",
+                    "store_id": "STORE-001",
+                    "text": "namak one kg",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertIn("chawal", body["reply"])
+        self.assertIn("Table Salt", body["reply"])
+        self.assertEqual(body["notification_receipt"]["status"], "provider_error")
+        saved_session = self.test_db.conversations.find_one({"session_id": session_id})
+        self.assertEqual(
+            {item["sku"] for item in saved_session["draft_items"]},
+            {"SUG-01", "SALT-TEST"},
+        )
+        self.assertEqual(saved_session["pending_questions"][0]["type"], "ambiguous_item")
+
+        inbox_message = self.test_db.whatsapp_messages.find_one(
+            {"message_id": body["inbox_message_id"]}
+        )
+        self.assertEqual(inbox_message["reply_delivery_status"], "provider_error")
+        self.assertEqual(inbox_message["reply_delivery_provider"], "green_api")
+
+        rice_choice = (
+            {
+                "transcript_or_ocr_text": "Sella Rice",
+                "detected_language": "english",
+                "intent": "new_order",
+                "is_order_related": True,
+                "is_same_as_last_time": False,
+                "payment_preference": "unspecified",
+                "items": [
+                    {
+                        "raw_text": "Sella Rice",
+                        "item": "Sella Rice",
+                        "quantity": 3,
+                        "quantity_text": "3",
+                        "unit": "kg",
+                        "brand": None,
+                        "is_usual_reference": False,
+                        "confidence": 0.95,
+                    }
+                ],
+                "edit_actions": [],
+                "confirmation_reply": "none",
+                "clarification_value": None,
+            },
+            {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=rice_choice):
+            confirmed_prompt = self.client_api.post(
+                "/api/v1/webhooks/whatsapp/simulate",
+                data={
+                    "from_phone": phone,
+                    "sender_name": "Test Customer",
+                    "store_id": "STORE-001",
+                    "text": "Sella Rice",
+                },
+            )
+        self.assertEqual(confirmed_prompt.status_code, 200)
+        order = confirmed_prompt.json()["order"]
+        self.assertEqual(order["order_status"], "awaiting_confirmation")
+        self.assertEqual(
+            {item["sku"] for item in order["items"]},
+            {"SUG-01", "SALT-TEST", "RICE-02"},
+        )
+        self.assertEqual(
+            confirmed_prompt.json()["notification_receipt"]["status"], "simulated_sent"
+        )
+        final_inbox = self.test_db.whatsapp_messages.find_one(
+            {"message_id": confirmed_prompt.json()["inbox_message_id"]}
+        )
+        self.assertEqual(final_inbox["reply_delivery_status"], "simulated_sent")
+
+
+class TestGeminiTransientRetry(unittest.TestCase):
+    def test_structured_generation_retries_one_transient_service_error(self) -> None:
+        from types import SimpleNamespace
+
+        from google.genai.errors import ServerError
+
+        from app.services import gemini
+
+        response = SimpleNamespace(
+            text='{"intent":"new_order"}',
+            usage_metadata=None,
+        )
+        with (
+            patch.object(
+                gemini.client.models,
+                "generate_content",
+                side_effect=[
+                    ServerError(
+                        503,
+                        {"error": {"message": "temporarily unavailable", "status": "UNAVAILABLE"}},
+                    ),
+                    response,
+                ],
+            ) as generate,
+            patch("app.services.gemini.sleep") as sleep,
+        ):
+            extracted, _ = gemini.generate_structured_json("test prompt")
+
+        self.assertEqual(extracted, {"intent": "new_order"})
+        self.assertEqual(generate.call_count, 2)
+        sleep.assert_called_once_with(1)
 
 
 if __name__ == "__main__":

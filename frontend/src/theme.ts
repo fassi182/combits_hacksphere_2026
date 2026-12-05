@@ -139,6 +139,9 @@ export type WhatsAppInboxMessage = {
   processing_status: string;
   order_id?: string | null;
   bot_reply?: string | null;
+  reply_delivery_status?: string | null;
+  reply_delivery_provider?: string | null;
+  reply_notification_id?: string | null;
   created_at: string;
 };
 

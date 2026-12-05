@@ -710,7 +710,14 @@ export function OwnerDashboardView({
                   {m.order_id && <Text style={styles.itemSub}>Order: {m.order_id}</Text>}
                   {m.bot_reply && (
                     <Text style={[styles.itemSub, { color: colors.accent }]}>
-                      AI Reply Sent: {m.bot_reply}
+                      {m.reply_delivery_status === "sent"
+                        ? `Accepted by ${m.reply_delivery_provider || "WhatsApp provider"}`
+                        : m.reply_delivery_status === "simulated_sent"
+                          ? "Simulated only — not sent to WhatsApp"
+                          : m.reply_delivery_status
+                            ? `WhatsApp send failed (${m.reply_delivery_status})`
+                            : "Reply generated — delivery status unknown"}
+                      : {m.bot_reply}
                     </Text>
                   )}
                 </View>

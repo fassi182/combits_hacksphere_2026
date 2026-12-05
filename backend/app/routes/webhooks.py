@@ -153,11 +153,15 @@ def _process_incoming_whatsapp_message(
         if result.get("awaiting_confirmation")
         else ("needs_clarification" if result.get("needs_clarification") else "processed")
     )
+    delivery_receipt = notif or {}
     repo.update_whatsapp_message_status(
         inbox_msg["message_id"],
         processing_status=proc_status,
         bot_reply=result.get("reply"),
         order_id=order_id,
+        reply_delivery_status=delivery_receipt.get("status"),
+        reply_delivery_provider=delivery_receipt.get("provider"),
+        reply_notification_id=delivery_receipt.get("notification_id"),
     )
     return {
         "status": "success",

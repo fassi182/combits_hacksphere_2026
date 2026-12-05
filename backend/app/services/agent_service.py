@@ -1068,6 +1068,54 @@ class KiryanaAgentOrchestrator:
         intent = extracted.get("intent", "new_order")
         risk_flags: list[str] = []
         result_payload: dict[str, Any] = {}
+        pending_answer = ""
+        if text or transcript:
+            pending_answer = (text or transcript).strip().lower()
+        pending_option_terms: list[str] = []
+        if pending_qs:
+            active_question = pending_qs[0]
+            pending_option_terms.extend(
+                str(option).strip().lower()
+                for option in active_question.get("quick_replies", [])
+                if option
+            )
+            if active_question.get("type") == "ambiguous_item":
+                for candidate in active_question.get("candidates", []):
+                    pending_option_terms.extend(
+                        str(candidate.get(field) or "").strip().lower()
+                        for field in ("sku", "name", "brand")
+                    )
+            if active_question.get("type") == "substitute_offer":
+                pending_option_terms.append(
+                    str(active_question.get("substitute_name") or "").strip().lower()
+                )
+        pending_option_selected = any(
+            term and term in pending_answer for term in pending_option_terms
+        )
+        appendable_question_types = {
+            "ambiguous_item",
+            "unit_conflict",
+            "quantity_sanity",
+            "substitute_offer",
+            "confirm_usual",
+        }
+        append_to_pending_draft = bool(
+            pending_qs
+            and pending_qs[0].get("type") in appendable_question_types
+            and intent == "new_order"
+            and extracted.get("items")
+            and not pending_option_selected
+            and extracted.get("confirmation_reply") not in (
+                "clarification_answer",
+                "substitute_accept",
+            )
+            and not extracted.get("clarification_value")
+        )
+        if append_to_pending_draft:
+            risk_flags.extend(session_data.get("draft_risk_flags", []))
+            trace_steps.append(
+                {"step": "new_items_added_to_pending_draft", "item_count": len(extracted["items"])}
+            )
 
         try:
             # 0. Non-order personal chat filter (for WhatsApp inbox filtering)
@@ -1129,7 +1177,7 @@ class KiryanaAgentOrchestrator:
                 }
 
             # 2. Answering an active single question
-            elif pending_qs and intent != "edit_order":
+            elif pending_qs and intent != "edit_order" and not append_to_pending_draft:
                 result_payload = self._handle_pending_question_reply(
                     raw_text=text or transcript,
                     extracted=extracted,
@@ -1198,8 +1246,14 @@ class KiryanaAgentOrchestrator:
                         result_payload = self._ask_next_question(session_data, [])
                 else:
                     # 5b. Process extracted items deterministically
-                    draft_items: list[dict[str, Any]] = []
-                    new_questions: list[dict[str, Any]] = []
+                    draft_items: list[dict[str, Any]] = (
+                        list(session_data.get("draft_items", []))
+                        if append_to_pending_draft
+                        else []
+                    )
+                    new_questions: list[dict[str, Any]] = (
+                        list(pending_qs) if append_to_pending_draft else []
+                    )
                     resolved_notes: list[str] = []
                     matching_trace: list[dict[str, Any]] = []
                     pricing_trace: list[dict[str, Any]] = []
@@ -1464,9 +1518,17 @@ class KiryanaAgentOrchestrator:
                     session_data["draft_risk_flags"] = list(dict.fromkeys(risk_flags))
 
                     if new_questions:
+                        if append_to_pending_draft:
+                            ready_lines = [
+                                f"• {_format_qty(item['quantity'])} {item['unit']} {item['name']} "
+                                f"= Rs {_format_qty(item['line_total'])}"
+                                for item in draft_items
+                            ]
+                        else:
+                            ready_lines = resolved_notes
                         note_header = (
-                            ["Items ready so far:\n" + "\n".join(resolved_notes)]
-                            if resolved_notes
+                            ["Items ready so far:\n" + "\n".join(ready_lines)]
+                            if ready_lines
                             else []
                         )
                         result_payload = self._ask_next_question(session_data, note_header)
