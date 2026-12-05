@@ -271,6 +271,25 @@ class TestAgentEngineAndExports(unittest.TestCase):
         self.assertEqual(ledger_csv.status_code, 200)
         self.assertIn(v2_order["order_id"], ledger_csv.text)
 
+        # Traceability summary & JSON export checks
+        trace_sum = self.client_api.get("/api/v1/logs/summary")
+        self.assertEqual(trace_sum.status_code, 200)
+        ts_data = trace_sum.json()["trace_summary"]
+        self.assertGreaterEqual(ts_data["total_runs"], 3)
+        self.assertGreaterEqual(ts_data["total_tokens"], 300)
+
+        trace_json = self.client_api.get("/api/v1/exports/traces.json")
+        self.assertEqual(trace_json.status_code, 200)
+        tj_body = trace_json.json()
+        self.assertTrue(
+            any(
+                {st.get("step") for st in lg.get("extracted_data", {}).get("pipeline_steps", [])}.issuperset(
+                    {"gemini_extraction", "customer_memory_lookup", "unit_normalization_and_matching", "stock_and_pricing_engine", "risk_guardrails"}
+                )
+                for lg in tj_body["logs"]
+            )
+        )
+
         # Turn 4: Owner marks order packed -> next edit must be BLOCKED and alert owner!
         pack_resp = self.client_api.patch(
             f"/api/v1/orders/{v2_order['order_id']}/status",

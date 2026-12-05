@@ -1,3 +1,4 @@
+import json
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -106,6 +107,22 @@ def export_sales_and_credit_ledger(
         content=csv_text,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="daily_sales_credit_ledger.csv"'},
+    )
+
+
+@router.get("/exports/traces.json")
+@handle_domain_errors
+def export_traces_json(
+    store_id: Optional[str] = Query(default=None),
+    repo: StoreRepository = Depends(get_repository),
+):
+    summary = repo.get_trace_summary(store_id=store_id)
+    logs = repo.list_processing_logs(store_id=store_id, limit=500)
+    payload = json.dumps({"trace_summary": summary, "logs": logs}, indent=2)
+    return Response(
+        content=payload,
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="ai_pipeline_traces.json"'},
     )
 
 

@@ -26,6 +26,26 @@ def _hash_otp(phone: str, otp: str) -> str:
     return hashlib.sha256(f"{phone}:{otp}".encode("utf-8")).hexdigest()
 
 
+def _hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return f"{salt}${dk.hex()}"
+
+
+def _verify_password(password: str, stored_hash: Optional[str]) -> bool:
+    if not stored_hash or "$" not in stored_hash:
+        return False
+    salt, expected_hex = stored_hash.split("$", 1)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return hmac.compare_digest(dk.hex(), expected_hex)
+
+
+def _sanitize_user(user_doc: dict[str, Any]) -> dict[str, Any]:
+    cleaned = serialize_document(user_doc)
+    cleaned.pop("password_hash", None)
+    return cleaned
+
+
 def request_otp(
     database: Database,
     raw_phone: str,
@@ -86,18 +106,19 @@ def request_otp(
         )
 
     provider = get_notification_provider()
+    is_demo_mode = provider in ("demo", "green_api_dummy")
     return {
         "status": "success",
         "phone": phone,
         "provider_mode": provider,
         "whatsapp_verified_reachable": True,
         "expires_in_seconds": OTP_TTL_MINUTES * 60,
-        "demo_otp": otp_code if provider == "demo" else None,
+        "demo_otp": otp_code if is_demo_mode else None,
         "notification_id": notif["notification_id"],
         "message": (
-            f"Demo WhatsApp OTP sent to {phone} (configure Meta WhatsApp Cloud API env vars for live delivery)"
-            if provider == "demo"
-            else f"WhatsApp OTP sent to {phone}"
+            f"Demo WhatsApp OTP sent to {phone} (mode: {provider}; replace 'dummy' token for live WhatsApp delivery)"
+            if is_demo_mode
+            else f"WhatsApp OTP sent to {phone} via {provider}"
         ),
     }
 
@@ -108,12 +129,16 @@ def verify_otp_and_login(
     otp_code: str,
     name: Optional[str] = None,
     customer_type: str = "household",
+    password: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Verify OTP, register/update user & customer profile, and issue a session token."""
+    """Verify OTP, register/update user & password, link customer profile, and issue a session token."""
     phone = validate_and_normalize_phone(raw_phone)
     cleaned_otp = otp_code.strip()
     if not cleaned_otp.isdigit() or len(cleaned_otp) != 6:
         raise ValueError("OTP must be a 6-digit numeric code")
+
+    if password is not None and len(password) < 6:
+        raise ValueError("Password must be at least 6 characters long")
 
     session_doc = database.otp_sessions.find_one({"phone": phone})
     if not session_doc:
@@ -137,13 +162,15 @@ def verify_otp_and_login(
         remaining = MAX_OTP_ATTEMPTS - (attempts + 1)
         raise ValueError(f"Invalid OTP code. {remaining} attempt(s) remaining.")
 
+    existing_user = database.users.find_one({"phone": phone})
+    if not existing_user and not password:
+        raise ValueError("Please set a password (minimum 6 characters) to complete registration.")
+
     database.otp_sessions.update_one(
         {"phone": phone},
         {"$set": {"verified": True, "verified_at": now}},
     )
 
-    # Register or update user record
-    existing_user = database.users.find_one({"phone": phone})
     resolved_name = (
         (name or "").strip()
         or session_doc.get("name")
@@ -158,17 +185,15 @@ def verify_otp_and_login(
 
     if existing_user:
         user_id = existing_user["user_id"]
-        database.users.update_one(
-            {"phone": phone},
-            {
-                "$set": {
-                    "name": resolved_name,
-                    "is_verified": True,
-                    "last_login_at": now,
-                    "updated_at": now,
-                }
-            },
-        )
+        user_updates: dict[str, Any] = {
+            "name": resolved_name,
+            "is_verified": True,
+            "last_login_at": now,
+            "updated_at": now,
+        }
+        if password:
+            user_updates["password_hash"] = _hash_password(password)
+        database.users.update_one({"phone": phone}, {"$set": user_updates})
     else:
         user_id = f"USR-{uuid.uuid4().hex[:10].upper()}"
         database.users.insert_one(
@@ -176,6 +201,7 @@ def verify_otp_and_login(
                 "user_id": user_id,
                 "phone": phone,
                 "name": resolved_name,
+                "password_hash": _hash_password(password or ""),
                 "is_verified": True,
                 "created_at": now,
                 "last_login_at": now,
@@ -229,8 +255,54 @@ def verify_otp_and_login(
     return {
         "status": "success",
         "token": token,
-        "user": serialize_document(user_doc),
+        "user": _sanitize_user(user_doc),
         "customer": serialize_document(customer_doc),
+        "owned_stores": [serialize_document(s) for s in owned_stores],
+    }
+
+
+def login_with_password(
+    database: Database,
+    raw_phone: str,
+    password: str,
+) -> dict[str, Any]:
+    """Authenticate an existing registered user with mobile number and password."""
+    phone = validate_and_normalize_phone(raw_phone)
+    user_doc = database.users.find_one({"phone": phone})
+    if not user_doc:
+        raise ValueError("No account found for this mobile number. Please register first.")
+    if not user_doc.get("password_hash"):
+        raise ValueError("No password is set for this account yet. Use Register / Reset Password via OTP.")
+    if not _verify_password(password, user_doc.get("password_hash")):
+        raise ValueError("Incorrect password. Please try again.")
+
+    now = utc_now()
+    database.users.update_one(
+        {"user_id": user_doc["user_id"]},
+        {"$set": {"last_login_at": now, "updated_at": now}},
+    )
+    token = secrets.token_urlsafe(32)
+    database.auth_sessions.insert_one(
+        {
+            "token": token,
+            "user_id": user_doc["user_id"],
+            "phone": phone,
+            "created_at": now,
+            "expires_at": now + timedelta(days=SESSION_TTL_DAYS),
+        }
+    )
+
+    refreshed_user = database.users.find_one({"user_id": user_doc["user_id"]})
+    customer_doc = database.customers.find_one({"phone": phone})
+    owned_stores = list(
+        database.stores.find({"owner_phone": phone}).sort("created_at", DESCENDING)
+    )
+
+    return {
+        "status": "success",
+        "token": token,
+        "user": _sanitize_user(refreshed_user),
+        "customer": serialize_document(customer_doc) if customer_doc else None,
         "owned_stores": [serialize_document(s) for s in owned_stores],
     }
 
@@ -252,7 +324,7 @@ def get_session_profile(database: Database, token: str) -> Optional[dict[str, An
         database.stores.find({"owner_phone": user_doc["phone"]}).sort("created_at", DESCENDING)
     )
     return {
-        "user": serialize_document(user_doc),
+        "user": _sanitize_user(user_doc),
         "customer": serialize_document(customer_doc) if customer_doc else None,
         "owned_stores": [serialize_document(s) for s in owned_stores],
     }

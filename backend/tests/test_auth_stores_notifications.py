@@ -1,7 +1,8 @@
+import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import uuid
 
 from fastapi.testclient import TestClient
@@ -13,6 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.database.mongodb import get_database  # noqa: E402
 from app.database.repositories import StoreRepository  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models.schemas import StoreCreate, StoreInitialItem  # noqa: E402
 from app.routes.deps import get_repository  # noqa: E402
 from app.services.seed_service import seed_database  # noqa: E402
 from app.utils.validators import validate_and_normalize_phone  # noqa: E402
@@ -112,20 +114,49 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
         # Wrong OTP rejected
         wrong_resp = self.client_api.post(
             "/api/v1/auth/verify-otp",
-            json={"phone": "+92-321-9876543", "otp": "000000"},
+            json={"phone": "+92-321-9876543", "otp": "000000", "password": "secret123"},
         )
         self.assertEqual(wrong_resp.status_code, 400)
 
-        # Correct OTP succeeds and issues Bearer token
-        ver_resp = self.client_api.post(
+        # Registration without password rejected for new user
+        no_pw_resp = self.client_api.post(
             "/api/v1/auth/verify-otp",
             json={"phone": "03219876543", "otp": otp_code, "name": "Ayesha Khan"},
+        )
+        self.assertEqual(no_pw_resp.status_code, 400)
+
+        # Correct OTP + password succeeds and issues Bearer token (never leaking password_hash)
+        ver_resp = self.client_api.post(
+            "/api/v1/auth/verify-otp",
+            json={
+                "phone": "03219876543",
+                "otp": otp_code,
+                "password": "myStrongPassword1",
+                "name": "Ayesha Khan",
+            },
         )
         self.assertEqual(ver_resp.status_code, 200)
         ver_data = ver_resp.json()
         token = ver_data["token"]
         self.assertTrue(ver_data["user"]["is_verified"])
+        self.assertNotIn("password_hash", ver_data["user"])
         self.assertEqual(ver_data["customer"]["phone"], "+92-321-9876543")
+
+        # Wrong password rejected (401)
+        bad_login = self.client_api.post(
+            "/api/v1/auth/login",
+            json={"phone": "03219876543", "password": "wrongPassword"},
+        )
+        self.assertEqual(bad_login.status_code, 401)
+
+        # Correct phone + password login succeeds (200)
+        good_login = self.client_api.post(
+            "/api/v1/auth/login",
+            json={"phone": "+92-321-9876543", "password": "myStrongPassword1"},
+        )
+        self.assertEqual(good_login.status_code, 200)
+        self.assertNotIn("password_hash", good_login.json()["user"])
+        token = good_login.json()["token"]
 
         me_resp = self.client_api.get(
             "/api/v1/auth/me",
@@ -342,6 +373,155 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
         )
         self.assertEqual(notif_resp.status_code, 200)
         self.assertGreaterEqual(notif_resp.json()["count"], 2)
+
+    def test_04_green_api_webhook_and_provider_modes(self) -> None:
+        # Ensure a store exists with owner phone +92-315-5237318 (matches Green-API wid 923155237318@c.us)
+        owner_phone = "+92-315-5237318"
+        existing = [
+            s for s in self.repo.list_stores() if s.get("phone") == owner_phone
+        ]
+        if existing:
+            wa_store_id = existing[0]["store_id"]
+        else:
+            created_store = self.repo.create_store(
+                StoreCreate(
+                    name="Fassi Kiryana & Wholesale",
+                    location="G-10 Markaz, Islamabad",
+                    phone=owner_phone,
+                    owner_phone=owner_phone,
+                    initial_items=[
+                        StoreInitialItem(
+                            sku="ATTA-01",
+                            name="Chakki Atta (10kg Bag)",
+                            aliases=["atta", "flour"],
+                            category="Grains",
+                            brand="Chakki",
+                            unit="bag",
+                            price=1450,
+                            stock_quantity=25,
+                            low_stock_threshold=5,
+                        )
+                    ],
+                )
+            )
+            wa_store_id = created_store["store_id"]
+
+        dummy_env = {
+            "GREEN_API_URL": "https://7107.api.greenapi.com",
+            "GREEN_API_ID_INSTANCE": "710722824093",
+            "GREEN_API_TOKEN_INSTANCE": "dummy",
+            "GREEN_API_WEBHOOK_URL": "https://combits-hacksphere-2026.onrender.com/api/v1/whatsapp/webhook",
+        }
+        with patch.dict(os.environ, dummy_env, clear=False):
+            prov = self.client_api.get("/api/v1/whatsapp/provider")
+            self.assertEqual(prov.status_code, 200)
+            self.assertEqual(prov.json()["provider"], "green_api_dummy")
+            self.assertEqual(prov.json()["green_api_id_instance"], "710722824093")
+
+            ready = self.client_api.get("/api/v1/whatsapp/webhook")
+            self.assertEqual(ready.status_code, 200)
+            self.assertEqual(ready.json()["status"], "ready")
+            self.assertEqual(ready.json()["provider"], "green_api_dummy")
+
+            # Ignore group chat messages
+            grp = self.client_api.post(
+                "/api/v1/whatsapp/webhook",
+                json={
+                    "typeWebhook": "incomingMessageReceived",
+                    "senderData": {"chatId": "120363000000@g.us", "sender": "923005550192@c.us"},
+                    "messageData": {"typeMessage": "textMessage", "textMessageData": {"textMessage": "2 bag atta"}},
+                },
+            )
+            self.assertEqual(grp.status_code, 200)
+            self.assertEqual(grp.json()["status"], "ignored")
+
+            mock_extract = (
+                {
+                    "transcript_or_ocr_text": "2 bag atta",
+                    "detected_language": "roman_urdu",
+                    "intent": "new_order",
+                    "is_order_related": True,
+                    "is_same_as_last_time": False,
+                    "payment_preference": "cash",
+                    "items": [
+                        {
+                            "raw_text": "2 bag atta",
+                            "item": "atta",
+                            "quantity": 2,
+                            "quantity_text": "2",
+                            "unit": "bag",
+                            "brand": None,
+                            "is_usual_reference": False,
+                            "confidence": 0.96,
+                        }
+                    ],
+                    "edit_actions": [],
+                    "confirmation_reply": "none",
+                },
+                {"prompt_tokens": 30, "completion_tokens": 20, "total_tokens": 50},
+            )
+            green_payload = {
+                "typeWebhook": "incomingMessageReceived",
+                "instanceData": {"idInstance": 710722824093, "wid": "923155237318@c.us"},
+                "idMessage": "GREEN_MSG_001",
+                "senderData": {
+                    "chatId": "923005550192@c.us",
+                    "sender": "923005550192@c.us",
+                    "senderName": "Tariq Mahmood",
+                },
+                "messageData": {
+                    "typeMessage": "textMessage",
+                    "textMessageData": {"textMessage": "2 bag atta"},
+                },
+            }
+            with patch("app.services.agent_service.extract_order_input", return_value=mock_extract):
+                hook = self.client_api.post("/api/v1/whatsapp/webhook", json=green_payload)
+            self.assertEqual(hook.status_code, 200)
+            hook_data = hook.json()
+            self.assertEqual(hook_data["store_id"], wa_store_id)
+            self.assertEqual(hook_data["order"]["order_status"], "awaiting_confirmation")
+            self.assertEqual(hook_data["order"]["order_channel"], "whatsapp")
+            self.assertEqual(hook_data["notification_receipt"]["provider"], "green_api_dummy")
+
+            # Duplicate Green-API webhook delivery with same idMessage must be deduplicated
+            dup = self.client_api.post("/api/v1/whatsapp/webhook", json=green_payload)
+            self.assertEqual(dup.status_code, 200)
+            self.assertTrue(dup.json().get("duplicate"))
+
+        # Test live Green-API checkWhatsapp & sendMessage behavior when real token is set
+        live_env = {**dummy_env, "GREEN_API_TOKEN_INSTANCE": "real_live_token_123"}
+        with patch.dict(os.environ, live_env, clear=False):
+            prov_live = self.client_api.get("/api/v1/whatsapp/provider")
+            self.assertEqual(prov_live.json()["provider"], "green_api")
+
+            fake_no_wa_resp = MagicMock(ok=True)
+            fake_no_wa_resp.json.return_value = {"existsWhatsapp": False}
+            with patch("app.services.notification_service.requests.post", return_value=fake_no_wa_resp) as mock_post:
+                rejected = self.client_api.post(
+                    "/api/v1/auth/request-otp",
+                    json={"phone": "03451112233", "name": "No WA Live"},
+                )
+            self.assertEqual(rejected.status_code, 400)
+            self.assertIn("not registered on WhatsApp", rejected.json()["detail"])
+            self.assertIn("/waInstance710722824093/checkWhatsapp/real_live_token_123", mock_post.call_args.args[0])
+
+            from app.services.notification_service import send_notification
+
+            fake_send_resp = MagicMock(ok=True)
+            fake_send_resp.json.return_value = {"idMessage": "LIVE-GREEN-999"}
+            with patch("app.services.notification_service.requests.post", return_value=fake_send_resp) as mock_send:
+                receipt = send_notification(
+                    database=self.test_db,
+                    recipient_phone="+92-300-5550192",
+                    body="Test live Green-API order confirmation",
+                    message_type="order_confirmation_request",
+                    store_id=wa_store_id,
+                )
+            self.assertEqual(receipt["provider"], "green_api")
+            self.assertEqual(receipt["status"], "sent")
+            self.assertEqual(receipt["external_id"], "LIVE-GREEN-999")
+            self.assertIn("/waInstance710722824093/sendMessage/real_live_token_123", mock_send.call_args.args[0])
+            self.assertEqual(mock_send.call_args.kwargs["json"]["chatId"], "923005550192@c.us")
 
 
 if __name__ == "__main__":

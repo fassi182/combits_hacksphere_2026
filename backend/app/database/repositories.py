@@ -1243,6 +1243,7 @@ class StoreRepository:
         customer_id: Optional[str] = None,
         status: Optional[str] = None,
         store_id: Optional[str] = None,
+        input_type: Optional[str] = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         query: dict[str, Any] = {}
@@ -1254,8 +1255,52 @@ class StoreRepository:
             query["customer_id"] = customer_id.strip()
         if status:
             query["status"] = status.strip()
+        if input_type:
+            query["input_type"] = input_type.strip().lower()
         cursor = self.db.processing_logs.find(query).sort("created_at", DESCENDING).limit(limit)
         return [serialize_document(doc) for doc in cursor]
+
+    def get_trace_summary(self, store_id: Optional[str] = None) -> dict[str, Any]:
+        """Aggregate real token counts, latency, input types, and risk flags from processing_logs."""
+        logs = self.list_processing_logs(store_id=store_id, limit=500)
+        total_prompt = 0
+        total_completion = 0
+        total_tokens = 0
+        total_latency_ms = 0.0
+        by_input_type: dict[str, int] = {"text": 0, "voice": 0, "image": 0}
+        by_status: dict[str, int] = {"success": 0, "warning": 0, "error": 0}
+        risk_flag_counts: dict[str, int] = {}
+
+        for lg in logs:
+            tu = lg.get("token_usage") or {}
+            p_tok = int(tu.get("prompt_tokens", 0) or 0)
+            c_tok = int(tu.get("completion_tokens", 0) or 0)
+            t_tok = int(tu.get("total_tokens", p_tok + c_tok) or 0)
+            total_prompt += p_tok
+            total_completion += c_tok
+            total_tokens += t_tok
+            total_latency_ms += float(lg.get("processing_time", 0) or 0)
+
+            it = lg.get("input_type", "text")
+            by_input_type[it] = by_input_type.get(it, 0) + 1
+            st = lg.get("status", "success")
+            by_status[st] = by_status.get(st, 0) + 1
+
+            for flag in lg.get("risk_flags", []):
+                risk_flag_counts[flag] = risk_flag_counts.get(flag, 0) + 1
+
+        total_runs = len(logs)
+        return {
+            "store_id": store_id,
+            "total_runs": total_runs,
+            "prompt_tokens": total_prompt,
+            "completion_tokens": total_completion,
+            "total_tokens": total_tokens,
+            "avg_processing_ms": round(total_latency_ms / total_runs, 2) if total_runs else 0.0,
+            "by_input_type": by_input_type,
+            "by_status": by_status,
+            "risk_flag_counts": risk_flag_counts,
+        }
 
     def record_order_history(self, payload: OrderHistoryCreate) -> dict[str, Any]:
         self.get_customer_by_id(payload.customer_id)

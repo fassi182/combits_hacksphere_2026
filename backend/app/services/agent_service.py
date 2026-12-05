@@ -1012,12 +1012,24 @@ class KiryanaAgentOrchestrator:
         order_history = history_bundle["order_history"]
         products = self.repo.list_products(active_only=True, store_id=target_store_id)
         learned_corrections = self.repo.list_matching_corrections()
-        trace_steps: list[dict[str, Any]] = []
+        trace_steps: list[dict[str, Any]] = [
+            {
+                "step": "customer_memory_lookup",
+                "customer_id": customer["customer_id"],
+                "customer_type": customer["customer_type"],
+                "is_new_customer": is_new_customer,
+                "past_orders_count": len(order_history),
+                "credit_limit": customer.get("credit_limit", 0),
+                "current_credit_balance": customer.get("current_credit_balance", 0),
+                "preferred_brands": customer.get("preferred_brands", []),
+            }
+        ]
 
         # Provide active pending question context to Gemini if waiting for clarification
         pending_qs = session_data.get("pending_questions", [])
         context_str = pending_qs[0]["question"] if pending_qs else None
 
+        llm_started = time.perf_counter()
         extracted, token_usage = extract_order_input(
             input_type=input_type,
             text=text,
@@ -1026,15 +1038,21 @@ class KiryanaAgentOrchestrator:
             catalog_hints=products,
             conversation_context=context_str,
         )
+        llm_ms = round((time.perf_counter() - llm_started) * 1000, 2)
         transcript = extracted.get("transcript_or_ocr_text") or text or ""
-        trace_steps.append(
+        trace_steps.insert(
+            0,
             {
                 "step": "gemini_extraction",
+                "model": extracted.pop("_model", "gemini"),
                 "input_type": input_type,
                 "detected_language": extracted.get("detected_language"),
                 "intent": extracted.get("intent"),
+                "is_order_related": extracted.get("is_order_related", True),
+                "gemini_latency_ms": llm_ms,
+                "token_usage": token_usage,
                 "transcript": transcript,
-            }
+            },
         )
 
         # Effective payment method
@@ -1183,6 +1201,8 @@ class KiryanaAgentOrchestrator:
                     draft_items: list[dict[str, Any]] = []
                     new_questions: list[dict[str, Any]] = []
                     resolved_notes: list[str] = []
+                    matching_trace: list[dict[str, Any]] = []
+                    pricing_trace: list[dict[str, Any]] = []
 
                     # Duplicate check (within 120 seconds)
                     recent_logs = self.repo.list_processing_logs(
@@ -1372,6 +1392,28 @@ class KiryanaAgentOrchestrator:
                             continue
 
                         pricing = compute_line_price(matched_prod, qty)
+                        matching_trace.append(
+                            {
+                                "raw_item": item_name,
+                                "matched_sku": matched_prod["sku"],
+                                "match_reason": match_reason,
+                                "normalized_qty": qty,
+                                "normalized_unit": norm["unit"],
+                                "unit_notes": norm.get("notes", []),
+                                "confidence": raw_item.get("confidence", 0.9),
+                            }
+                        )
+                        pricing_trace.append(
+                            {
+                                "sku": matched_prod["sku"],
+                                "stock_available": avail_stock,
+                                "qty_requested": qty,
+                                "unit_price": pricing["unit_price"],
+                                "bulk_applied": pricing["bulk_applied"],
+                                "discount": pricing["discount"],
+                                "line_total": pricing["line_total"],
+                            }
+                        )
                         draft_items.append(
                             {
                                 "sku": matched_prod["sku"],
@@ -1389,6 +1431,33 @@ class KiryanaAgentOrchestrator:
                         resolved_notes.append(
                             f"• {_format_qty(qty)} {matched_prod['unit']} {matched_prod['name']}{history_tag} = Rs {_format_qty(pricing['line_total'])}"
                         )
+
+                    trace_steps.append(
+                        {
+                            "step": "unit_normalization_and_matching",
+                            "items": matching_trace,
+                        }
+                    )
+                    trace_steps.append(
+                        {
+                            "step": "stock_and_pricing_engine",
+                            "lines": pricing_trace,
+                        }
+                    )
+                    trace_steps.append(
+                        {
+                            "step": "risk_guardrails",
+                            "checks_run": [
+                                "quantity_sanity",
+                                "unit_conflict",
+                                "duplicate_2min_window",
+                                "live_stock_check",
+                                "credit_fraud_gate",
+                            ],
+                            "order_signature": signature,
+                            "triggered_flags": list(dict.fromkeys(risk_flags)),
+                        }
+                    )
 
                     session_data["draft_items"] = draft_items
                     session_data["pending_questions"] = new_questions

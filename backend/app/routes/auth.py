@@ -3,10 +3,11 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException
 
 from app.database.repositories import StoreRepository
-from app.models.schemas import OTPRequest, OTPVerifyRequest
+from app.models.schemas import OTPRequest, OTPVerifyRequest, PasswordLoginRequest
 from app.routes.deps import get_repository
 from app.services.auth_service import (
     get_session_profile,
+    login_with_password,
     request_otp,
     verify_otp_and_login,
 )
@@ -43,9 +44,25 @@ def verify_login_otp(
             otp_code=payload.otp,
             name=payload.name,
             customer_type=payload.customer_type,
+            password=payload.password,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/login")
+def login_password(
+    payload: PasswordLoginRequest,
+    repo: StoreRepository = Depends(get_repository),
+):
+    try:
+        return login_with_password(
+            database=repo.db,
+            raw_phone=payload.phone,
+            password=payload.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
 @router.get("/me")

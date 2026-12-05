@@ -8,7 +8,12 @@ import requests
 from app.database.repositories import StoreRepository
 from app.routes.deps import get_repository, handle_domain_errors
 from app.services.agent_service import KiryanaAgentOrchestrator
-from app.services.notification_service import mark_non_whatsapp_number, send_notification
+from app.services.notification_service import (
+    configure_green_api_webhook,
+    get_notification_provider,
+    mark_non_whatsapp_number,
+    send_notification,
+)
 from app.utils.validators import validate_and_normalize_phone
 
 router = APIRouter(prefix="/api/v1", tags=["WhatsApp Webhooks & Inbox"])
@@ -308,3 +313,129 @@ def list_whatsapp_inbox(
         store_id=store_id, from_phone=from_phone, limit=limit
     )
     return {"status": "success", "count": len(messages), "messages": messages}
+
+
+def _download_direct_media(
+    download_url: Optional[str], fallback_mime: str
+) -> tuple[Optional[bytes], Optional[str]]:
+    """Download Green-API voice or image attachment from downloadUrl."""
+    if not download_url:
+        return None, None
+    try:
+        resp = requests.get(download_url, timeout=15)
+        if resp.ok and resp.content:
+            ctype = resp.headers.get("Content-Type") or fallback_mime
+            return resp.content, ctype.split(";")[0].strip()
+    except Exception:
+        return None, None
+    return None, None
+
+
+@router.get("/whatsapp/webhook")
+def green_api_webhook_status():
+    """Health/info check for Green-API webhook URL."""
+    return {
+        "status": "ready",
+        "provider": get_notification_provider(),
+        "idInstance": os.getenv("GREEN_API_ID_INSTANCE"),
+    }
+
+
+@router.post("/whatsapp/webhook")
+async def receive_green_api_webhook(
+    request: Request,
+    repo: StoreRepository = Depends(get_repository),
+):
+    """Receive incoming WhatsApp messages from Green-API (text, voice notes, handwritten photos)."""
+    payload = await request.json()
+    type_webhook = payload.get("typeWebhook")
+    if type_webhook != "incomingMessageReceived":
+        return {"status": "ignored", "reason": f"typeWebhook={type_webhook}"}
+
+    sender_data = payload.get("senderData") or {}
+    chat_id = sender_data.get("chatId") or ""
+    raw_sender = sender_data.get("sender") or chat_id
+    if not raw_sender or "@g.us" in chat_id or "status@broadcast" in chat_id:
+        return {"status": "ignored", "reason": "group_or_broadcast"}
+
+    sender_digits = raw_sender.split("@")[0].lstrip("+")
+    if not sender_digits.isdigit():
+        return {"status": "ignored", "reason": "invalid_sender"}
+    from_phone = f"+{sender_digits}"
+    sender_name = (
+        sender_data.get("senderName")
+        or sender_data.get("senderContactName")
+        or "WhatsApp Customer"
+    )
+
+    instance_data = payload.get("instanceData") or {}
+    wid_raw = instance_data.get("wid") or ""
+    wid_digits = wid_raw.split("@")[0] if wid_raw else None
+    target_store_id = _resolve_store_for_display_phone(repo, wid_digits)
+
+    msg_data = payload.get("messageData") or {}
+    type_msg = msg_data.get("typeMessage")
+    msg_id = payload.get("idMessage")
+
+    text_body: Optional[str] = None
+    media_bytes: Optional[bytes] = None
+    media_mime: Optional[str] = None
+    media_filename: Optional[str] = None
+    input_type = "text"
+
+    if type_msg == "textMessage":
+        text_body = (msg_data.get("textMessageData") or {}).get("textMessage")
+    elif type_msg in ("extendedTextMessage", "quotedMessage"):
+        text_body = (msg_data.get("extendedTextMessageData") or {}).get("text")
+    elif type_msg == "audioMessage":
+        input_type = "voice"
+        f_data = msg_data.get("fileMessageData") or {}
+        media_filename = f_data.get("fileName") or "voice.ogg"
+        media_bytes, media_mime = _download_direct_media(
+            f_data.get("downloadUrl"), f_data.get("mimeType") or "audio/ogg"
+        )
+    elif type_msg == "imageMessage":
+        input_type = "image"
+        f_data = msg_data.get("fileMessageData") or {}
+        text_body = f_data.get("caption")
+        media_filename = f_data.get("fileName") or "list.jpg"
+        media_bytes, media_mime = _download_direct_media(
+            f_data.get("downloadUrl"), f_data.get("mimeType") or "image/jpeg"
+        )
+
+    if not text_body and not media_bytes:
+        return {"status": "ignored", "reason": f"unsupported_typeMessage={type_msg}"}
+
+    return _process_incoming_whatsapp_message(
+        repo=repo,
+        from_phone=from_phone,
+        sender_name=sender_name,
+        store_id=target_store_id,
+        input_type=input_type,
+        text=text_body,
+        media_bytes=media_bytes,
+        media_mime_type=media_mime,
+        media_filename=media_filename,
+        external_msg_id=msg_id,
+    )
+
+
+@router.get("/whatsapp/provider")
+def whatsapp_provider_status():
+    """Return currently active WhatsApp provider mode (green_api, green_api_dummy, etc.)."""
+    return {
+        "status": "success",
+        "provider": get_notification_provider(),
+        "green_api_url": os.getenv("GREEN_API_URL"),
+        "green_api_id_instance": os.getenv("GREEN_API_ID_INSTANCE"),
+        "green_api_webhook_url": os.getenv("GREEN_API_WEBHOOK_URL"),
+    }
+
+
+@router.post("/whatsapp/green-api/configure-webhook")
+def apply_green_api_webhook(webhook_url: Optional[str] = Query(default=None)):
+    """Push webhookUrl & incomingWebhook=yes to Green-API instance when real token is set."""
+    try:
+        return configure_green_api_webhook(webhook_url=webhook_url)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Green-API config failed: {exc}") from exc

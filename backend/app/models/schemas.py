@@ -248,8 +248,19 @@ class OTPRequest(BaseModel):
 class OTPVerifyRequest(BaseModel):
     phone: str = Field(..., min_length=5, max_length=32)
     otp: str = Field(..., min_length=6, max_length=6)
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
     name: Optional[str] = Field(default=None, max_length=150)
     customer_type: Literal["household", "wholesale"] = "household"
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, v: str) -> str:
+        return validate_and_normalize_phone(v)
+
+
+class PasswordLoginRequest(BaseModel):
+    phone: str = Field(..., min_length=5, max_length=32)
+    password: str = Field(..., min_length=6, max_length=128)
 
     @field_validator("phone")
     @classmethod

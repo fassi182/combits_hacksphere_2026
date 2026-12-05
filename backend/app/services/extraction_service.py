@@ -1,7 +1,7 @@
 import os
 from typing import Any, Optional
 
-from app.services.gemini import generate_structured_json
+from app.services.gemini import MODEL, generate_structured_json
 
 EXTRACTION_SYSTEM_PROMPT = """
 You are the NLU, Speech-to-Text, and Handwritten OCR extractor for a Pakistani kiryana & wholesale grocery store.
@@ -140,6 +140,7 @@ def extract_order_input(
     extracted.setdefault("confirmation_reply", "none")
     extracted.setdefault("clarification_value", None)
     extracted.setdefault("complaint_or_question_summary", None)
+    extracted["_model"] = MODEL
 
     _optional_langsmith_trace(
         {

@@ -99,6 +99,7 @@ def list_logs(
     customer_id: Optional[str] = Query(default=None),
     log_status: Optional[str] = Query(default=None, alias="status"),
     store_id: Optional[str] = Query(default=None),
+    input_type: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     repo: StoreRepository = Depends(get_repository),
 ):
@@ -107,9 +108,20 @@ def list_logs(
         customer_id=customer_id,
         status=log_status,
         store_id=store_id,
+        input_type=input_type,
         limit=limit,
     )
     return {"status": "success", "count": len(logs), "logs": logs}
+
+
+@router.get("/logs/summary")
+@handle_domain_errors
+def get_logs_summary(
+    store_id: Optional[str] = Query(default=None),
+    repo: StoreRepository = Depends(get_repository),
+):
+    summary = repo.get_trace_summary(store_id=store_id)
+    return {"status": "success", "trace_summary": summary}
 
 
 @router.post("/logs", status_code=status.HTTP_201_CREATED)
