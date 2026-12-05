@@ -76,9 +76,9 @@ export function OwnerDashboardView({
   const [waInbox, setWaInbox] = useState<WhatsAppInboxMessage[]>([]);
 
   // Incoming Official WhatsApp Simulator state
-  const [waFromPhone, setWaFromPhone] = useState("+92-300-5550192");
-  const [waSenderName, setWaSenderName] = useState("Tariq Mahmood");
-  const [waText, setWaText] = useState("2 kg chawal, dedh dozen anday");
+  const [waFromPhone, setWaFromPhone] = useState("");
+  const [waSenderName, setWaSenderName] = useState("");
+  const [waText, setWaText] = useState("");
   const [waPayment, setWaPayment] = useState<"cash" | "credit">("cash");
 
   // Quick Add Product form inside Stock tab
@@ -655,7 +655,7 @@ export function OwnerDashboardView({
               style={[styles.jsonInput, { minHeight: 56 }]}
               value={waText}
               onChangeText={setWaText}
-              placeholder="WhatsApp message (e.g. '2 kg chawal' or 'YES' to confirm pending order)"
+              placeholder="Enter the message received from the customer"
               placeholderTextColor={colors.textMuted}
               multiline
             />

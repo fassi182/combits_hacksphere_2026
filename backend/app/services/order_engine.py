@@ -85,7 +85,19 @@ def normalize_local_quantity_and_unit(
     if qty_text:
         for word, val in LOCAL_QUANTITY_WORDS.items():
             if re.search(rf"\b{re.escape(word)}\b", qty_text):
-                qty = val
+                if word in ("paao", "pao", "pau"):
+                    numeric_qty = re.search(r"\d+(?:\.\d+)?", qty_text)
+                    if numeric_qty:
+                        qty = Decimal(numeric_qty.group(0))
+                    elif raw_qty is not None:
+                        try:
+                            qty = to_decimal(raw_qty)
+                        except ValueError:
+                            qty = val
+                    else:
+                        qty = val
+                else:
+                    qty = val
                 if word in ("paao", "pao", "pau") and normalized_unit in ("unknown", "paao"):
                     normalized_unit = "paao"
                 break

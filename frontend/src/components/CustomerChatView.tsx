@@ -47,16 +47,6 @@ type ChatTurn = {
 
 type CustomerSubTab = "order" | "my_orders";
 
-const QUICK_SCENARIO_CHIPS = [
-  "2 kg chawal, dedh dozen anday, aur wohi doodh jo pichli baar liya tha",
-  "Same as last time",
-  "Make the rice 5 kg and remove the eggs",
-  "Deliver tomorrow instead",
-  "500 kg cheeni bhej dein",
-  "2 anday",
-  "Kal wale anday kharab niklay thay",
-];
-
 export function CustomerChatView({
   apiUrl,
   loggedInUser,
@@ -852,23 +842,6 @@ export function CustomerChatView({
                 </Pressable>
               </View>
             )}
-
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipsRow}
-            >
-              {QUICK_SCENARIO_CHIPS.map((prompt) => (
-                <Pressable
-                  key={prompt}
-                  disabled={loading}
-                  onPress={() => setMessage(prompt)}
-                  style={styles.chip}
-                >
-                  <Text style={styles.chipText}>{prompt}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
 
             <PrimaryButton
               label="Send to Store Agent"

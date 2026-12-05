@@ -1,8 +1,10 @@
 from pathlib import Path
+from datetime import timedelta
 import sys
 import unittest
 from unittest.mock import patch
 import uuid
+import os
 
 from fastapi.testclient import TestClient
 
@@ -13,6 +15,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.database.mongodb import get_database  # noqa: E402
 from app.database.repositories import StoreRepository  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models.schemas import OrderCreate  # noqa: E402
 from app.routes.deps import get_repository  # noqa: E402
 from app.services.export_service import (  # noqa: E402
     export_ledger_csv,
@@ -38,6 +41,20 @@ class TestAgentEngineAndExports(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        cls.notification_env = patch.dict(
+            os.environ,
+            {
+                "GREEN_API_URL": "https://api.green-api.com",
+                "GREEN_API_ID_INSTANCE": "test",
+                "GREEN_API_TOKEN_INSTANCE": "dummy",
+                "WHATSAPP_ACCESS_TOKEN": "",
+                "WHATSAPP_PHONE_NUMBER_ID": "",
+                "TWILIO_ACCOUNT_SID": "",
+                "TWILIO_AUTH_TOKEN": "",
+                "TWILIO_FROM_NUMBER": "",
+            },
+        )
+        cls.notification_env.start()
         cls.test_db_name = f"hackathon_db_agent_test_{uuid.uuid4().hex[:8]}"
         cls.test_db = get_database(cls.test_db_name)
         cls.repo = StoreRepository(database=cls.test_db)
@@ -51,6 +68,7 @@ class TestAgentEngineAndExports(unittest.TestCase):
         if cls.test_db is not None:
             for col_name in cls.test_db.list_collection_names():
                 cls.test_db.drop_collection(col_name)
+        cls.notification_env.stop()
 
     def test_01_local_unit_normalization_and_bulk_math(self) -> None:
         dedh = normalize_local_quantity_and_unit(1.5, "dedh", "darjan", catalog_unit="dozen")
@@ -61,6 +79,9 @@ class TestAgentEngineAndExports(unittest.TestCase):
         paao = normalize_local_quantity_and_unit(1, "paao", "paao", catalog_unit="kg")
         self.assertEqual(paao["quantity"], 0.25)
         self.assertEqual(paao["unit"], "kg")
+
+        two_paao = normalize_local_quantity_and_unit(2, "2 paao", "paao", catalog_unit="kg")
+        self.assertEqual(two_paao["quantity"], 0.5)
 
         conflict = normalize_local_quantity_and_unit(2, "2", "piece", catalog_unit="dozen")
         self.assertTrue(conflict["unit_conflict"])
@@ -420,6 +441,104 @@ class TestAgentEngineAndExports(unittest.TestCase):
         self.assertEqual(comp_resp.status_code, 200)
         self.assertIn("out_of_scope_routed", comp_resp.json()["risk_flags"])
         self.assertEqual(comp_resp.json()["owner_approval"]["risk_type"], "customer_complaint")
+
+    def test_05_daily_summary_and_ledger_exclude_previous_day(self) -> None:
+        from app.database.mongodb import utc_now
+
+        before = self.repo.get_daily_summary()
+        yesterday = utc_now() - timedelta(days=2)
+        self.test_db.orders.insert_one(
+            {
+                "order_id": "ORD-OLD-DAY-TEST",
+                "store_id": "STORE-001",
+                "customer_id": "CUST-0001",
+                "customer_name": "Prior Day Test",
+                "order_status": "delivered",
+                "payment_method": "cash",
+                "total_amount": 99999,
+                "items": [],
+                "created_at": yesterday,
+            }
+        )
+        self.test_db.transactions.insert_one(
+            {
+                "transaction_id": "TXN-OLD-DAY-TEST",
+                "customer_id": "CUST-0001",
+                "transaction_type": "payment",
+                "amount": 99999,
+                "description": "Prior day test transaction",
+                "created_at": yesterday,
+            }
+        )
+
+        after = self.repo.get_daily_summary()
+        self.assertEqual(after["total_orders"], before["total_orders"])
+        self.assertEqual(after["total_sales_revenue"], before["total_sales_revenue"])
+
+        ledger = self.client_api.get("/api/v1/exports/ledger.csv")
+        self.assertEqual(ledger.status_code, 200)
+        self.assertNotIn("ORD-OLD-DAY-TEST", ledger.text)
+        self.assertNotIn("TXN-OLD-DAY-TEST", ledger.text)
+
+    def test_06_duplicate_sku_edit_reconciles_total_stock_quantity(self) -> None:
+        start_stock = self.repo.get_available_stock("RICE-01")
+        order = self.repo.create_order(
+            OrderCreate(
+                customer_id="CUST-0001",
+                customer_name="Tariq Mahmood",
+                customer_phone="+92-300-5550192",
+                items=[
+                    {
+                        "sku": "RICE-01",
+                        "name": "Basmati Rice",
+                        "quantity": 1,
+                        "unit": "kg",
+                        "unit_price": 320,
+                        "line_total": 320,
+                    },
+                    {
+                        "sku": "RICE-01",
+                        "name": "Basmati Rice",
+                        "quantity": 2,
+                        "unit": "kg",
+                        "unit_price": 320,
+                        "line_total": 640,
+                    },
+                ],
+                subtotal=960,
+                total_amount=960,
+                order_status="confirmed",
+            )
+        )
+        self.repo.confirm_order_and_deduct_stock(order["order_id"])
+        self.assertEqual(self.repo.get_available_stock("RICE-01"), start_stock - 3)
+
+        self.repo.apply_order_edit(
+            order_id=order["order_id"],
+            updated_items=[
+                {
+                    "sku": "RICE-01",
+                    "name": "Basmati Rice",
+                    "quantity": 2,
+                    "unit": "kg",
+                    "unit_price": 320,
+                    "line_total": 640,
+                },
+                {
+                    "sku": "RICE-01",
+                    "name": "Basmati Rice",
+                    "quantity": 3,
+                    "unit": "kg",
+                    "unit_price": 320,
+                    "line_total": 960,
+                },
+            ],
+            subtotal=1600,
+            discount=0,
+            total_amount=1600,
+            line_diffs=[],
+        )
+        self.assertEqual(self.repo.get_available_stock("RICE-01"), start_stock - 5)
 
 
 if __name__ == "__main__":

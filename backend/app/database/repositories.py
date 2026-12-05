@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 from typing import Any, Optional
 import uuid
 
@@ -9,6 +10,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.database.mongodb import (
     db as default_db,
+    pakistan_day_start_utc,
     run_in_transaction,
     serialize_document,
     to_decimal,
@@ -674,8 +676,11 @@ class StoreRepository:
         store_id: Optional[str] = None,
         customer_phone: Optional[str] = None,
         limit: int = 50,
+        created_after: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
         query: dict[str, Any] = {}
+        if created_after is not None:
+            query["created_at"] = {"$gte": created_after}
         if store_id:
             query["store_id"] = store_id.strip().upper()
         if order_status:
@@ -805,8 +810,11 @@ class StoreRepository:
         customer_id: Optional[str] = None,
         order_id: Optional[str] = None,
         limit: int = 50,
+        created_after: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
         query: dict[str, Any] = {}
+        if created_after is not None:
+            query["created_at"] = {"$gte": created_after}
         if customer_id:
             query["customer_id"] = customer_id.strip()
         if order_id:
@@ -982,12 +990,16 @@ class StoreRepository:
                 old_qty_by_sku: dict[str, Any] = {}
                 for old_item in order.get("items", []):
                     s = old_item["sku"]
-                    old_qty_by_sku[s] = to_decimal(old_item["quantity"], 3)
+                    old_qty_by_sku[s] = old_qty_by_sku.get(s, to_decimal(0, 3)) + to_decimal(
+                        old_item["quantity"], 3
+                    )
 
                 new_qty_by_sku: dict[str, Any] = {}
                 for new_item in updated_items:
                     s = new_item["sku"]
-                    new_qty_by_sku[s] = to_decimal(new_item["quantity"], 3)
+                    new_qty_by_sku[s] = new_qty_by_sku.get(s, to_decimal(0, 3)) + to_decimal(
+                        new_item["quantity"], 3
+                    )
 
                 all_skus = set(old_qty_by_sku.keys()) | set(new_qty_by_sku.keys())
                 for sku in all_skus:
@@ -1079,7 +1091,9 @@ class StoreRepository:
 
     def get_daily_summary(self, store_id: Optional[str] = None) -> dict[str, Any]:
         """Compute live owner dashboard metrics from MongoDB (optionally scoped by store)."""
-        orders = self.list_orders(store_id=store_id, limit=500)
+        orders = self.list_orders(
+            store_id=store_id, limit=500, created_after=pakistan_day_start_utc()
+        )
         status_counts: dict[str, int] = {
             "new": 0,
             "awaiting_confirmation": 0,

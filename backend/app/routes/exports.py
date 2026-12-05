@@ -5,7 +5,12 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from app.database.mongodb import ensure_indexes, to_decimal128, utc_now
+from app.database.mongodb import (
+    ensure_indexes,
+    pakistan_day_start_utc,
+    to_decimal128,
+    utc_now,
+)
 from app.database.repositories import StoreRepository
 from app.models.schemas import CustomerCreate, ProductCreate
 from app.routes.deps import get_repository, handle_domain_errors
@@ -99,8 +104,11 @@ def export_sales_and_credit_ledger(
     store_id: Optional[str] = Query(default=None),
     repo: StoreRepository = Depends(get_repository),
 ):
-    orders = repo.list_orders(store_id=store_id, limit=500)
-    transactions = repo.list_transactions(limit=500)
+    day_start = pakistan_day_start_utc()
+    orders = repo.list_orders(
+        store_id=store_id, limit=500, created_after=day_start
+    )
+    transactions = repo.list_transactions(limit=500, created_after=day_start)
     customers = repo.list_customers(limit=500)
     csv_text = export_ledger_csv(orders, transactions, customers)
     return Response(

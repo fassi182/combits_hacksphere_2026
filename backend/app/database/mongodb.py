@@ -1,5 +1,5 @@
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import os
 from pathlib import Path
@@ -50,6 +50,13 @@ def test_connection() -> bool:
 def utc_now() -> datetime:
     """Return current timezone-aware UTC datetime."""
     return datetime.now(timezone.utc)
+
+
+def pakistan_day_start_utc() -> datetime:
+    """Return midnight at the start of the current Pakistan business day in UTC."""
+    pakistan_timezone = timezone(timedelta(hours=5))
+    local_now = utc_now().astimezone(pakistan_timezone)
+    return local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
 
 def to_decimal(value: Any, places: Optional[int] = None) -> Decimal:

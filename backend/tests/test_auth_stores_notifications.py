@@ -28,6 +28,20 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        cls.notification_env = patch.dict(
+            os.environ,
+            {
+                "GREEN_API_URL": "https://api.green-api.com",
+                "GREEN_API_ID_INSTANCE": "test",
+                "GREEN_API_TOKEN_INSTANCE": "dummy",
+                "WHATSAPP_ACCESS_TOKEN": "",
+                "WHATSAPP_PHONE_NUMBER_ID": "",
+                "TWILIO_ACCOUNT_SID": "",
+                "TWILIO_AUTH_TOKEN": "",
+                "TWILIO_FROM_NUMBER": "",
+            },
+        )
+        cls.notification_env.start()
         cls.test_db_name = f"hackathon_db_auth_test_{uuid.uuid4().hex[:8]}"
         cls.test_db = get_database(cls.test_db_name)
         cls.repo = StoreRepository(database=cls.test_db)
@@ -41,6 +55,7 @@ class TestAuthStoresAndNotifications(unittest.TestCase):
         if cls.test_db is not None:
             for col_name in cls.test_db.list_collection_names():
                 cls.test_db.drop_collection(col_name)
+        cls.notification_env.stop()
 
     def test_01_phone_number_validation(self) -> None:
         self.assertEqual(validate_and_normalize_phone("03005550192"), "+92-300-5550192")

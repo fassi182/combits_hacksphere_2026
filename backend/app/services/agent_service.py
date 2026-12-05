@@ -1087,7 +1087,7 @@ class KiryanaAgentOrchestrator:
                     "reply": (
                         None
                         if session_data.get("order_channel") == "whatsapp"
-                        else "This message doesn't look like a store order. Send items like '2 kg chawal, 1 dozen anday' to order."
+                        else "This message doesn't look like a store order. Send your grocery list to place an order."
                     ),
                     "filtered_non_order": True,
                     "order": None,
@@ -1157,7 +1157,7 @@ class KiryanaAgentOrchestrator:
                 result_payload = {
                     "reply": (
                         f"Assalam-o-Alaikum {customer['name']}! Send your grocery list by text, "
-                        "voice note, or handwritten photo (e.g. '2 kg chawal, dedh dozen anday')."
+                        "voice note, or handwritten photo."
                     ),
                     "order": None,
                     "whatsapp_confirmation": None,

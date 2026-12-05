@@ -31,8 +31,8 @@ export function AuthScreen({
 }) {
   const [mode, setMode] = useState<AuthMode>("login");
 
-  const [phone, setPhone] = useState("+92-315-5237318");
-  const [name, setName] = useState("Fassi Store Owner");
+  const [phone, setPhone] = useState("");
+  const [name, setName] = useState("");
   const [customerType, setCustomerType] = useState<"household" | "wholesale">("household");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -189,49 +189,6 @@ export function AuthScreen({
           ? "Enter your registered mobile number and password to access customer ordering or your store dashboard."
           : "Only WhatsApp-enabled numbers can register. Verify your number with OTP and set your password for future logins."}
       </Text>
-
-      {/* Quick Presets */}
-      <View style={styles.presetRow}>
-        <Pressable
-          onPress={() => {
-            setPhone("+92-315-5237318");
-            setName("Fassi Store Owner");
-            setCustomerType("wholesale");
-            setRegStep("form");
-            setErrorMsg(null);
-          }}
-          style={styles.presetChip}
-        >
-          <Text style={styles.presetText}>Owner (+92-315-5237318)</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => {
-            setPhone("+92-300-5550192");
-            setName("Tariq Mahmood");
-            setCustomerType("household");
-            setRegStep("form");
-            setErrorMsg(null);
-          }}
-          style={styles.presetChip}
-        >
-          <Text style={styles.presetText}>Tariq (+92-300-5550192)</Text>
-        </Pressable>
-        {mode === "register" && (
-          <Pressable
-            onPress={() => {
-              setPhone("03991234567");
-              setName("No WhatsApp User");
-              setRegStep("form");
-              setErrorMsg(null);
-            }}
-            style={[styles.presetChip, { borderColor: colors.danger }]}
-          >
-            <Text style={[styles.presetText, { color: colors.danger }]}>
-              Test Non-WhatsApp (0399...)
-            </Text>
-          </Pressable>
-        )}
-      </View>
 
       <Text style={styles.fieldLabel}>Mobile Number *</Text>
       <TextInput
@@ -422,25 +379,6 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 12,
     lineHeight: 19,
-  },
-  presetRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-    marginBottom: 8,
-  },
-  presetChip: {
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  presetText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: colors.accent,
   },
   fieldLabel: {
     fontSize: 12,

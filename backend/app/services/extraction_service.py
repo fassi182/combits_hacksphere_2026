@@ -50,7 +50,7 @@ Rules:
 3. If the customer says "wohi doodh jo pichli baar liya tha" or "same milk as last time", set "is_usual_reference": true on that item (with quantity=1 if not specified).
 4. If the entire message is "same as last time" or "the usual", set "is_same_as_last_time": true.
 5. If the user is modifying an existing order ("Remove the eggs", "make the rice 5 kg", "deliver tomorrow instead"), set intent="edit_order" and populate edit_actions.
-6. If the user is reporting bad quality, a complaint, or asking an out-of-scope question ("Kal wale anday kharab niklay thay"), set intent="complaint" or "question".
+6. If the user is reporting bad quality, a complaint, or asking an out-of-scope question, set intent="complaint" or "question".
 7. If a customer sends "2 anday" without saying dozen/darjan, keep unit="piece" and quantity=2 so downstream guardrails can catch unit conflicts.
 8. Keep confidence between 0.0 and 1.0 reflecting transcription/OCR clarity.
 9. ORDER-ONLY FILTER: If the message is casual personal chat, chit-chat, status reaction, forward, joke, or completely unrelated to buying groceries, editing/confirming an order, or store complaints/inquiries (e.g. "Kya haal hai bhai", "kal match dekhna", "happy birthday"), set "intent": "non_order_chat" and "is_order_related": false with empty items=[]. Otherwise set "is_order_related": true.
