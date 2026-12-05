@@ -1,0 +1,37 @@
+[
+  {
+    "customer_id": "CUST-0001",
+    "name": "Tariq Mahmood",
+    "phone": "+92-300-5550192",
+    "customer_type": "household",
+    "preferred_brands": ["Super Kernel", "Olper's"],
+    "credit_limit": 5000,
+    "current_credit_balance": 1200,
+    "previous_orders": [
+      {
+        "order_id": "ORD-HIST-0001",
+        "days_ago": 3,
+        "items": [
+          {
+            "sku": "RICE-01",
+            "name": "Super Kernel Basmati Rice",
+            "quantity": 2,
+            "unit": "kg",
+            "unit_price": 320,
+            "line_total": 640
+          },
+          {
+            "sku": "MILK-01",
+            "name": "Olper's Milk (1L)",
+            "quantity": 1,
+            "unit": "pack",
+            "unit_price": 290,
+            "line_total": 290
+          }
+        ],
+        "total_amount": 930,
+        "preferred_products": ["RICE-01", "MILK-01"]
+      }
+    ]
+  }
+]

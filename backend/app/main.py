@@ -1,14 +1,42 @@
 
-from app.database.mongodb import db, test_connection
+from contextlib import asynccontextmanager
+import logging
+
+from app.database.mongodb import db, ensure_indexes, test_connection
+from app.routes import (
+    agent,
+    auth,
+    customers,
+    exports,
+    operations,
+    orders,
+    products,
+    stores,
+    webhooks,
+)
+from app.services.gemini import generate_ai_response
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from app.services.gemini import generate_ai_response
 from pydantic import BaseModel
+from pymongo.errors import PyMongoError
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        ensure_indexes()
+    except PyMongoError as exc:
+        logger.warning("Skipping index initialization at startup: %s", exc)
+    yield
+
 
 app = FastAPI(
     title="Hackathon Integration API",
     description="Backend for Expo, AI and MongoDB integration",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Allow local Expo frontend and deployed Firebase frontend
@@ -24,6 +52,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(products.router)
+app.include_router(customers.router)
+app.include_router(orders.router)
+app.include_router(operations.router)
+app.include_router(agent.router)
+app.include_router(exports.router)
+app.include_router(auth.router)
+app.include_router(stores.router)
+app.include_router(webhooks.router)
 
 
 @app.get("/")

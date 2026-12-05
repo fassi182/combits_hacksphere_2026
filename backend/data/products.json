@@ -1,0 +1,110 @@
+[
+  {
+    "sku": "RICE-01",
+    "name": "Super Kernel Basmati Rice",
+    "aliases": ["chawal", "basmati"],
+    "category": "Grains & Rice",
+    "brand": "Super Kernel",
+    "unit": "kg",
+    "price": 320,
+    "bulk_rules": [
+      {
+        "min_quantity": 10,
+        "unit_price": 300,
+        "description": "10+ kg: 300/kg"
+      }
+    ],
+    "stock_quantity": 45,
+    "low_stock_threshold": 10,
+    "is_active": true
+  },
+  {
+    "sku": "RICE-02",
+    "name": "Sella Rice",
+    "aliases": ["chawal", "sella"],
+    "category": "Grains & Rice",
+    "brand": "Sella",
+    "unit": "kg",
+    "price": 270,
+    "bulk_rules": [
+      {
+        "min_quantity": 10,
+        "unit_price": 255,
+        "description": "10+ kg: 255/kg"
+      }
+    ],
+    "stock_quantity": 30,
+    "low_stock_threshold": 10,
+    "is_active": true
+  },
+  {
+    "sku": "MILK-01",
+    "name": "Olper's Milk (1L)",
+    "aliases": ["doodh", "olpers"],
+    "category": "Dairy",
+    "brand": "Olper's",
+    "unit": "pack",
+    "price": 290,
+    "bulk_rules": [
+      {
+        "min_quantity": 12,
+        "unit_price": 280,
+        "description": "12+ packs: 280/pack"
+      }
+    ],
+    "stock_quantity": 0,
+    "low_stock_threshold": 6,
+    "is_active": true
+  },
+  {
+    "sku": "MILK-02",
+    "name": "Tarang Tea Whitener (1L)",
+    "aliases": ["doodh", "tarang"],
+    "category": "Dairy",
+    "brand": "Tarang",
+    "unit": "pack",
+    "price": 270,
+    "bulk_rules": [
+      {
+        "min_quantity": 12,
+        "unit_price": 260,
+        "description": "12+ packs: 260/pack"
+      }
+    ],
+    "stock_quantity": 24,
+    "low_stock_threshold": 6,
+    "is_active": true
+  },
+  {
+    "sku": "EGG-01",
+    "name": "Farm Fresh Eggs",
+    "aliases": ["anday", "egg"],
+    "category": "Dairy & Eggs",
+    "brand": "Farm Fresh",
+    "unit": "dozen",
+    "price": 360,
+    "bulk_rules": [],
+    "stock_quantity": 15,
+    "low_stock_threshold": 5,
+    "is_active": true
+  },
+  {
+    "sku": "SUG-01",
+    "name": "White Refined Sugar",
+    "aliases": ["cheeni", "sugar"],
+    "category": "Essentials",
+    "brand": "Refined",
+    "unit": "kg",
+    "price": 155,
+    "bulk_rules": [
+      {
+        "min_quantity": 25,
+        "unit_price": 148,
+        "description": "25+ kg: 148/kg"
+      }
+    ],
+    "stock_quantity": 120,
+    "low_stock_threshold": 20,
+    "is_active": true
+  }
+]

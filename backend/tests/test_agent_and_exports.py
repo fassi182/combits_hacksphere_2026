@@ -1,0 +1,407 @@
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+import uuid
+
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.database.mongodb import get_database  # noqa: E402
+from app.database.repositories import StoreRepository  # noqa: E402
+from app.main import app  # noqa: E402
+from app.routes.deps import get_repository  # noqa: E402
+from app.services.export_service import (  # noqa: E402
+    export_ledger_csv,
+    export_stock_csv,
+    format_whatsapp_confirmation,
+    generate_invoice_pdf,
+)
+from app.services.order_engine import (  # noqa: E402
+    check_quantity_sanity,
+    compute_line_price,
+    find_substitute_with_diff,
+    match_product_candidates,
+    normalize_local_quantity_and_unit,
+)
+from app.services.seed_service import seed_database  # noqa: E402
+
+
+class TestAgentEngineAndExports(unittest.TestCase):
+    test_db_name: str
+    test_db = None
+    repo: StoreRepository
+    client_api: TestClient
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.test_db_name = f"hackathon_db_agent_test_{uuid.uuid4().hex[:8]}"
+        cls.test_db = get_database(cls.test_db_name)
+        cls.repo = StoreRepository(database=cls.test_db)
+        seed_database(database=cls.test_db)
+        app.dependency_overrides[get_repository] = lambda: cls.repo
+        cls.client_api = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        app.dependency_overrides.clear()
+        if cls.test_db is not None:
+            for col_name in cls.test_db.list_collection_names():
+                cls.test_db.drop_collection(col_name)
+
+    def test_01_local_unit_normalization_and_bulk_math(self) -> None:
+        dedh = normalize_local_quantity_and_unit(1.5, "dedh", "darjan", catalog_unit="dozen")
+        self.assertEqual(dedh["quantity"], 1.5)
+        self.assertEqual(dedh["unit"], "dozen")
+        self.assertFalse(dedh["unit_conflict"])
+
+        paao = normalize_local_quantity_and_unit(1, "paao", "paao", catalog_unit="kg")
+        self.assertEqual(paao["quantity"], 0.25)
+        self.assertEqual(paao["unit"], "kg")
+
+        conflict = normalize_local_quantity_and_unit(2, "2", "piece", catalog_unit="dozen")
+        self.assertTrue(conflict["unit_conflict"])
+
+        rice = self.repo.get_product_by_sku("RICE-01")
+        bulk = compute_line_price(rice, 10)
+        self.assertTrue(bulk["bulk_applied"])
+        self.assertEqual(bulk["unit_price"], 300.0)
+        self.assertEqual(bulk["line_total"], 3000.0)
+        self.assertEqual(bulk["discount"], 200.0)
+
+    def test_02_history_ranking_substitute_and_learning(self) -> None:
+        products = self.repo.list_products()
+        hist_bundle = self.repo.get_customer_history("CUST-0001")
+
+        # Tariq Mahmood bought RICE-01 before -> chawal resolves to RICE-01
+        matched = match_product_candidates(
+            "chawal",
+            None,
+            products,
+            customer=hist_bundle["customer"],
+            order_history=hist_bundle["order_history"],
+        )
+        self.assertEqual(matched["status"], "matched")
+        self.assertEqual(matched["product"]["sku"], "RICE-01")
+
+        # New customer with no history -> chawal is ambiguous (320 vs 270)
+        ambiguous = match_product_candidates("chawal", None, products)
+        self.assertEqual(ambiguous["status"], "ambiguous")
+
+        # Owner teaches "chawal" -> RICE-02 -> persists into future matching
+        learn_resp = self.client_api.post(
+            "/api/v1/agent/learn",
+            json={"phrase": "special chawal", "corrected_sku": "RICE-02", "notes": "Owner preference"},
+        )
+        self.assertEqual(learn_resp.status_code, 200)
+        learned = match_product_candidates(
+            "special chawal",
+            None,
+            products,
+            learned_corrections=self.repo.list_matching_corrections(),
+        )
+        self.assertEqual(learned["product"]["sku"], "RICE-02")
+
+        # Substitute diff: MILK-01 (290, 0 stock) -> MILK-02 (270, Rs 20 cheaper)
+        milk1 = self.repo.get_product_by_sku("MILK-01")
+        sub = find_substitute_with_diff(milk1, 1, products)
+        self.assertIsNotNone(sub)
+        self.assertEqual(sub["substitute"]["sku"], "MILK-02")
+        self.assertEqual(sub["price_diff"], 20.0)
+        self.assertIn("Rs 20 cheaper", sub["diff_label"])
+
+        # Sanity check: 500 kg sugar for household
+        sugar = self.repo.get_product_by_sku("SUG-01")
+        sanity = check_quantity_sanity("household", sugar, 500)
+        self.assertIsNotNone(sanity)
+        self.assertEqual(sanity["suggested_quantity"], 5.0)
+
+    def test_03_end_to_end_voice_substitute_edit_packed_guard_and_pdf(self) -> None:
+        # Turn 1: Mixed voice order from Tariq Mahmood
+        mock_extract_1 = (
+            {
+                "transcript_or_ocr_text": "2 kg chawal, dedh dozen anday, aur wohi doodh jo pichli baar liya tha",
+                "detected_language": "mixed",
+                "intent": "new_order",
+                "is_same_as_last_time": False,
+                "payment_preference": "cash",
+                "items": [
+                    {"raw_text": "2 kg chawal", "item": "chawal", "quantity": 2, "quantity_text": "2", "unit": "kg", "brand": None, "is_usual_reference": False, "confidence": 0.96},
+                    {"raw_text": "dedh dozen anday", "item": "anday", "quantity": 1.5, "quantity_text": "dedh", "unit": "dozen", "brand": None, "is_usual_reference": False, "confidence": 0.94},
+                    {"raw_text": "wohi doodh jo pichli baar liya tha", "item": "doodh", "quantity": 1, "quantity_text": "1", "unit": "pack", "brand": None, "is_usual_reference": True, "confidence": 0.93},
+                ],
+                "edit_actions": [],
+                "confirmation_reply": "none",
+            },
+            {"prompt_tokens": 110, "completion_tokens": 60, "total_tokens": 170},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=mock_extract_1):
+            r1 = self.client_api.post(
+                "/api/v1/agent/process",
+                data={
+                    "customer_phone": "+92-300-5550192",
+                    "customer_name": "Tariq Mahmood",
+                    "input_type": "voice",
+                    "text": "2 kg chawal, dedh dozen anday, aur wohi doodh jo pichli baar liya tha",
+                    "session_id": "sess-e2e-tariq",
+                },
+            )
+        self.assertEqual(r1.status_code, 200)
+        b1 = r1.json()
+        self.assertTrue(b1["needs_clarification"])
+        self.assertIn("Rs 20 cheaper", b1["reply"])
+        self.assertEqual(b1["token_usage"]["total_tokens"], 170)
+
+        # Turn 2: Accept Tarang substitute -> enters awaiting_confirmation & sends WhatsApp confirm request
+        mock_extract_2 = (
+            {
+                "transcript_or_ocr_text": "Yes, add Tarang",
+                "detected_language": "english",
+                "intent": "confirm_reply",
+                "is_same_as_last_time": False,
+                "payment_preference": "cash",
+                "items": [],
+                "edit_actions": [],
+                "confirmation_reply": "substitute_accept",
+            },
+            {"prompt_tokens": 40, "completion_tokens": 20, "total_tokens": 60},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=mock_extract_2):
+            r2 = self.client_api.post(
+                "/api/v1/agent/process",
+                data={
+                    "customer_phone": "+92-300-5550192",
+                    "input_type": "text",
+                    "text": "Yes, add Tarang",
+                    "session_id": "sess-e2e-tariq",
+                },
+            )
+        self.assertEqual(r2.status_code, 200)
+        b2 = r2.json()
+        self.assertTrue(b2["awaiting_confirmation"])
+        self.assertEqual(b2["order"]["order_status"], "awaiting_confirmation")
+        self.assertEqual(self.repo.get_available_stock("RICE-01"), 45.0)
+
+        # Turn 2b: Customer replies YES -> confirms order & deducts stock
+        mock_extract_2b = (
+            {
+                "transcript_or_ocr_text": "YES, Confirm Order",
+                "detected_language": "english",
+                "intent": "confirm_reply",
+                "is_same_as_last_time": False,
+                "payment_preference": "cash",
+                "items": [],
+                "edit_actions": [],
+                "confirmation_reply": "yes",
+            },
+            {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=mock_extract_2b):
+            r2b = self.client_api.post(
+                "/api/v1/agent/process",
+                data={
+                    "customer_phone": "+92-300-5550192",
+                    "input_type": "text",
+                    "text": "YES, Confirm Order",
+                    "session_id": "sess-e2e-tariq",
+                },
+            )
+        self.assertEqual(r2b.status_code, 200)
+        b2b = r2b.json()
+        self.assertFalse(b2b["needs_clarification"])
+        order = b2b["order"]
+        self.assertIsNotNone(order)
+        # 2*320 (640) + 1.5*360 (540) + 1*270 (270) = 1450
+        self.assertEqual(order["total_amount"], 1450.0)
+        self.assertEqual(self.repo.get_available_stock("RICE-01"), 43.0)
+        self.assertEqual(self.repo.get_available_stock("MILK-02"), 23.0)
+
+        # Turn 3: Post-confirmation edit ("Make the rice 5 kg and remove the eggs") -> v2 invoice
+        mock_extract_3 = (
+            {
+                "transcript_or_ocr_text": "Make the rice 5 kg and remove the eggs.",
+                "detected_language": "english",
+                "intent": "edit_order",
+                "is_same_as_last_time": False,
+                "payment_preference": "unspecified",
+                "items": [],
+                "edit_actions": [
+                    {"action": "update_quantity", "target_item": "rice", "new_quantity": 5, "new_unit": "kg", "new_delivery_date": None},
+                    {"action": "remove", "target_item": "eggs", "new_quantity": None, "new_unit": None, "new_delivery_date": None},
+                ],
+                "confirmation_reply": "none",
+            },
+            {"prompt_tokens": 65, "completion_tokens": 35, "total_tokens": 100},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=mock_extract_3):
+            r3 = self.client_api.post(
+                "/api/v1/agent/process",
+                data={
+                    "customer_phone": "+92-300-5550192",
+                    "input_type": "text",
+                    "text": "Make the rice 5 kg and remove the eggs.",
+                    "session_id": "sess-e2e-tariq",
+                },
+            )
+        self.assertEqual(r3.status_code, 200)
+        v2_order = r3.json()["order"]
+        self.assertEqual(v2_order["order_version"], 2)
+        # 5*320 (1600) + 1*270 (270) = 1870
+        self.assertEqual(v2_order["total_amount"], 1870.0)
+        self.assertEqual(self.repo.get_available_stock("RICE-01"), 40.0)
+        self.assertEqual(self.repo.get_available_stock("EGG-01"), 15.0)
+
+        # Test English & Urdu PDF exports + WhatsApp + Stock/Ledger CSV
+        pdf_en = self.client_api.get(f"/api/v1/orders/{v2_order['order_id']}/invoice.pdf", params={"lang": "en"})
+        self.assertEqual(pdf_en.status_code, 200)
+        self.assertTrue(pdf_en.content.startswith(b"%PDF"))
+
+        pdf_ur = self.client_api.get(f"/api/v1/orders/{v2_order['order_id']}/invoice.pdf", params={"lang": "ur"})
+        self.assertEqual(pdf_ur.status_code, 200)
+        self.assertTrue(pdf_ur.content.startswith(b"%PDF"))
+
+        stock_csv = self.client_api.get("/api/v1/exports/stock.csv")
+        self.assertEqual(stock_csv.status_code, 200)
+        self.assertIn("RICE-01", stock_csv.text)
+
+        ledger_csv = self.client_api.get("/api/v1/exports/ledger.csv")
+        self.assertEqual(ledger_csv.status_code, 200)
+        self.assertIn(v2_order["order_id"], ledger_csv.text)
+
+        # Turn 4: Owner marks order packed -> next edit must be BLOCKED and alert owner!
+        pack_resp = self.client_api.patch(
+            f"/api/v1/orders/{v2_order['order_id']}/status",
+            json={"order_status": "packed"},
+        )
+        self.assertEqual(pack_resp.status_code, 200)
+        self.assertEqual(pack_resp.json()["order"]["order_status"], "packed")
+
+        mock_extract_4 = (
+            {
+                "transcript_or_ocr_text": "Deliver tomorrow instead.",
+                "detected_language": "english",
+                "intent": "edit_order",
+                "is_same_as_last_time": False,
+                "payment_preference": "unspecified",
+                "items": [],
+                "edit_actions": [
+                    {"action": "change_delivery_date", "target_item": None, "new_quantity": None, "new_unit": None, "new_delivery_date": "tomorrow"}
+                ],
+                "confirmation_reply": "none",
+            },
+            {"prompt_tokens": 35, "completion_tokens": 20, "total_tokens": 55},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=mock_extract_4):
+            r4 = self.client_api.post(
+                "/api/v1/agent/process",
+                data={
+                    "customer_phone": "+92-300-5550192",
+                    "input_type": "text",
+                    "text": "Deliver tomorrow instead.",
+                    "session_id": "sess-e2e-tariq",
+                },
+            )
+        self.assertEqual(r4.status_code, 200)
+        self.assertIn("packed_edit_blocked", r4.json()["risk_flags"])
+        self.assertIsNotNone(r4.json().get("owner_approval"))
+
+    def test_04_risky_messages_duplicate_fraud_and_complaint(self) -> None:
+        # 1. Duplicate within 2 minutes
+        sugar_order = (
+            {
+                "transcript_or_ocr_text": "2 kg cheeni",
+                "detected_language": "roman_urdu",
+                "intent": "new_order",
+                "is_same_as_last_time": False,
+                "payment_preference": "cash",
+                "items": [
+                    {"raw_text": "2 kg cheeni", "item": "cheeni", "quantity": 2, "quantity_text": "2", "unit": "kg", "brand": None, "is_usual_reference": False, "confidence": 0.95}
+                ],
+                "edit_actions": [],
+                "confirmation_reply": "none",
+            },
+            {"prompt_tokens": 30, "completion_tokens": 20, "total_tokens": 50},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=sugar_order):
+            first = self.client_api.post(
+                "/api/v1/agent/process",
+                data={"customer_phone": "+92-300-1112223", "customer_name": "Bilal", "text": "2 kg cheeni", "session_id": "dup-1"},
+            )
+            self.assertEqual(first.status_code, 200)
+            self.assertIsNotNone(first.json()["order"])
+
+            dup = self.client_api.post(
+                "/api/v1/agent/process",
+                data={"customer_phone": "+92-300-1112223", "customer_name": "Bilal", "text": "2 kg cheeni", "session_id": "dup-2"},
+            )
+            self.assertEqual(dup.status_code, 200)
+            self.assertIn("duplicate_order", dup.json()["risk_flags"])
+            self.assertTrue(dup.json()["needs_clarification"])
+
+        # 2. Large credit order from new number -> queued for owner approval
+        large_credit = (
+            {
+                "transcript_or_ocr_text": "60 kg basmati rice on credit",
+                "detected_language": "english",
+                "intent": "new_order",
+                "is_same_as_last_time": False,
+                "payment_preference": "credit",
+                "items": [
+                    {"raw_text": "60 kg basmati rice", "item": "basmati", "quantity": 60, "quantity_text": "60", "unit": "kg", "brand": "Super Kernel", "is_usual_reference": False, "confidence": 0.97}
+                ],
+                "edit_actions": [],
+                "confirmation_reply": "none",
+            },
+            {"prompt_tokens": 45, "completion_tokens": 25, "total_tokens": 70},
+        )
+        # Wait: stock of RICE-01 is 40kg, so use 30kg * 300 = 9000 (>5000 credit limit on new number) as wholesale!
+        large_credit[0]["items"][0]["quantity"] = 30
+        large_credit[0]["items"][0]["quantity_text"] = "30"
+        with patch("app.services.agent_service.extract_order_input", return_value=large_credit):
+            fraud_resp = self.client_api.post(
+                "/api/v1/agent/process",
+                data={
+                    "customer_phone": "+92-311-9998887",
+                    "customer_name": "Unknown Buyer",
+                    "customer_type": "wholesale",
+                    "payment_method": "credit",
+                    "text": "30 kg basmati rice on credit",
+                    "session_id": "fraud-1",
+                },
+            )
+        self.assertEqual(fraud_resp.status_code, 200)
+        fb = fraud_resp.json()
+        self.assertIn("high_value_credit_new_number", fb["risk_flags"])
+        self.assertEqual(fb["order"]["order_status"], "pending_approval")
+        self.assertIsNotNone(fb.get("owner_approval"))
+
+        # 3. Complaint routed to owner
+        complaint_extract = (
+            {
+                "transcript_or_ocr_text": "Kal wale anday kharab niklay thay",
+                "detected_language": "roman_urdu",
+                "intent": "complaint",
+                "is_same_as_last_time": False,
+                "payment_preference": "unspecified",
+                "items": [],
+                "edit_actions": [],
+                "confirmation_reply": "none",
+                "complaint_or_question_summary": "Eggs from yesterday were spoiled",
+            },
+            {"prompt_tokens": 30, "completion_tokens": 18, "total_tokens": 48},
+        )
+        with patch("app.services.agent_service.extract_order_input", return_value=complaint_extract):
+            comp_resp = self.client_api.post(
+                "/api/v1/agent/process",
+                data={"customer_phone": "+92-300-5550192", "text": "Kal wale anday kharab niklay thay", "session_id": "comp-1"},
+            )
+        self.assertEqual(comp_resp.status_code, 200)
+        self.assertIn("out_of_scope_routed", comp_resp.json()["risk_flags"])
+        self.assertEqual(comp_resp.json()["owner_approval"]["risk_type"], "customer_complaint")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
